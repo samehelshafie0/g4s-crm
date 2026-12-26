@@ -26,8 +26,8 @@
 - **Known limits:** the quote-level discount is still allowed with a fixed list; an existing contract keeps its original value after a revised sale; the quotations list labels USD quotes as SAR (existing issue, not changed).
 - **Live check PASS (2026-12-26, read-only, administrator):** all 18 pages open without errors, the eight changes are present, PDF export works. Saving steps were not run live.
 - **Products loading fix, live at `5de372e` and checked there:** the page says it is loading, or that loading failed with a Try again button, instead of showing an empty catalogue. Checked in the browser for slow, failed, retried and empty loads.
-- **Faster lists:** `allPages` fetches the first page, then the rest four at a time; live at `6c864d4`. It made no difference there (Products still 5 to 6.5 s), because the connection was the limit.
-- **Compression behind proxies, pushed and awaiting deployment:** the owner's network has a MikroTik proxy that adds a `Via` header, for which nginx skips gzip by default, so the 935 products arrived as 2,010 KB instead of about 201 KB. `nginx.conf` now compresses for proxies too. Checked with the same nginx image and header; time Products on the test server after deployment.
+- **Faster lists, live at `a567aae` and measured there:** Products shows all 935 rows in 1.3 to 1.6 s (eight visits), from 3.3 to 5.3 s before. Two changes: `allPages` fetches the first page, then the rest four at a time; and nginx compresses for visitors behind a proxy (the owner's MikroTik adds a `Via` header, for which nginx skips gzip by default), so the list is 267 KB instead of 2,010 KB.
+- **Timing note:** visits in the first minutes after each deployment took 4 to 7 s, then settled. The cause is not proven; the build running on the same small server is likely. Wait a few minutes before timing.
 - **Open:** the test server has no HTTPS, so sign-ins travel unencrypted, including through that proxy.
 
 ## Previous task — quotation price history and lifecycle review (2026-11-13)
