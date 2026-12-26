@@ -9,7 +9,7 @@
 
 ## Current task — eight requested screen changes (2026-12-26)
 
-**DONE; pushed to `feature/opportunity-flow`; not yet deployed.** The owner's screenshots named the tasks; the owner chose the behaviour marked *(owner)*.
+**DONE; pushed to `feature/opportunity-flow`; deployed to the test server on 2026-12-26 at `7e7d33e`.** The owner's screenshots named the tasks; the owner chose the behaviour marked *(owner)*.
 
 - **Notification bell** in the header: quotes to approve/send, expired or expiring quotes, orders to approve or late, low stock, won jobs without a manager or past target, contracts to activate or expiring. `GET /notifications` counts only what the user may act on; each alert opens the list already filtered.
 - **Quotations list:** Columns menu chooses what to display, remembered per browser; Quote # always shows.
@@ -24,6 +24,9 @@
 - **Smoke test PASS (browser, throwaway database):** all 18 pages as administrator and as sales executive. Normal flow by click: customer → opportunity → quote → submit → approve → send → accept → PDF → purchase order → approve → order → receive → contract. Quote v2 was accepted while v1 had goods on order: the order and stock followed it, and a cut below the ordered quantity was refused. Dispatch and completing a delivery were covered by the API tests, not by click.
 - **Older defects found and fixed in the smoke test:** the builder total could differ from the saved quote and PDF by 0.01; Products showed an error and no products to users without manufacturer access (sales); the Delivery counters and filters had no layout.
 - **Known limits:** the quote-level discount is still allowed with a fixed list; an existing contract keeps its original value after a revised sale; the quotations list labels USD quotes as SAR (existing issue, not changed).
+- **Live check PASS (2026-12-26, read-only, administrator):** all 18 pages open without errors, the eight changes are present, PDF export works. Saving steps were not run live.
+- **Products loading fix, pushed and awaiting deployment:** the page says it is loading, or that loading failed with a Try again button, instead of showing an empty catalogue. Checked in the browser for slow, failed, retried and empty loads.
+- **Open:** the test server has no HTTPS, so sign-ins travel unencrypted.
 
 ## Previous task — quotation price history and lifecycle review (2026-11-13)
 

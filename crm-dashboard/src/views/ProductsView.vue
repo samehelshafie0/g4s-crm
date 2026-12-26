@@ -39,7 +39,24 @@ onUnmounted(() => window.removeEventListener('beforeunload', warnBeforeUnload))
 onBeforeRouteLeave(() => !hasOpenEntry() || window.confirm('Leave product entry? Any unsaved changes will be lost.'))
 async function onImported() { products.value = await allPages(productsService.list) }
 
-onMounted(async () => { try { const [items, manufacturers] = await Promise.all([allPages(productsService.list), auth.can('manufacturers:read') ? allPages(manufacturersService.list) : []]); products.value = items; mfrList.push(...manufacturers); openFromRoute() } catch (e) { window.alert(errorMessage(e)) } })
+// An unfinished or failed load must not read as an empty catalogue.
+const loadState = ref<'loading' | 'ready' | 'failed'>('loading')
+const loadError = ref('')
+async function loadCatalog() {
+  loadState.value = 'loading'
+  try {
+    const [items, manufacturers] = await Promise.all([allPages(productsService.list), auth.can('manufacturers:read') ? allPages(manufacturersService.list) : []])
+    products.value = items
+    mfrList.splice(0, mfrList.length, ...manufacturers)
+    loadState.value = 'ready'
+  } catch (e) {
+    loadError.value = errorMessage(e)
+    loadState.value = 'failed'
+    return
+  }
+  openFromRoute()
+}
+onMounted(loadCatalog)
 
 function uid(): string { return Math.random().toString(36).slice(2, 11) }
 
@@ -422,7 +439,7 @@ async function savePrice() {
     <div class="page-header">
       <div>
         <h1 class="page-header-title">Products</h1>
-        <p class="page-header-subtitle">{{ filteredProducts.length }} product{{ filteredProducts.length !== 1 ? 's' : '' }} in catalog</p>
+        <p class="page-header-subtitle">{{ loadState === 'loading' ? 'Loading products…' : loadState === 'failed' ? 'Products could not be loaded' : `${filteredProducts.length} product${filteredProducts.length !== 1 ? 's' : ''} in catalog` }}</p>
       </div>
       <div v-if="tab === 'products'" class="page-header-actions">
         <button v-if="auth.can('products:create')" class="btn" @click="showImportDialog = true"><FileUp :size="16" /> Import from vendor file</button>
@@ -431,11 +448,13 @@ async function savePrice() {
     </div>
 
     <div class="tabs products-tabs" role="tablist">
-      <button role="tab" :aria-selected="tab === 'products'" :class="['tab', tab === 'products' && 'active']" @click="showTab('products')">Products <span class="tab-count">{{ products.length }}</span></button>
-      <button role="tab" :aria-selected="tab === 'categories'" :class="['tab', tab === 'categories' && 'active']" @click="showTab('categories')">Categories <span class="tab-count">{{ mfrList.reduce((n, m) => n + m.categories.length, 0) }}</span></button>
+      <button role="tab" :aria-selected="tab === 'products'" :class="['tab', tab === 'products' && 'active']" @click="showTab('products')">Products <span v-if="loadState === 'ready'" class="tab-count">{{ products.length }}</span></button>
+      <button role="tab" :aria-selected="tab === 'categories'" :class="['tab', tab === 'categories' && 'active']" @click="showTab('categories')">Categories <span v-if="loadState === 'ready'" class="tab-count">{{ mfrList.reduce((n, m) => n + m.categories.length, 0) }}</span></button>
     </div>
 
-    <ProductCategories v-if="tab === 'categories'" :manufacturers="mfrList" :product-counts="productCounts" @changed="reloadManufacturers" />
+    <div v-if="loadState === 'loading'" class="empty-state" role="status"><Package :size="48" class="empty-state-icon" /><h3 class="empty-state-title">Loading products…</h3><p class="empty-state-text">A large catalog can take a few seconds.</p></div>
+    <div v-else-if="loadState === 'failed'" class="empty-state" role="alert"><Package :size="48" class="empty-state-icon" /><h3 class="empty-state-title">Products could not be loaded</h3><p class="empty-state-text">{{ loadError }}</p><button class="btn btn-primary" @click="loadCatalog">Try again</button></div>
+    <ProductCategories v-else-if="tab === 'categories'" :manufacturers="mfrList" :product-counts="productCounts" @changed="reloadManufacturers" />
 
     <template v-else>
     <div class="card mb-6">
