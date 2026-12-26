@@ -2,6 +2,7 @@
 import { canonicalVendorName, vendorKey, usableVendorName } from '@/services/vendorNames'
 import { useAuthStore } from '@/stores/auth'
 import { ref, computed, onMounted } from 'vue'
+import { useRouteFilters } from '@/composables/useRouteFilters'
 import {
   Plus, Search, Eye, Trash2, X, FileText, Clock, CheckCircle2,
   TrendingUp, TrendingDown, DollarSign, Package, Truck, AlertTriangle,
@@ -101,6 +102,8 @@ const supplierOptions = computed<SupplierOption[]>(() => {
   }
   return list
 })
+// The vendor code beside a supplier's name, so two similar names are not mixed up.
+const supplierCode = (name: string) => mfrStore.manufacturers.find(m => sameName(m.name, name))?.code ?? ''
 const availableStock = ref<Record<string,number>>({})
 
 const store = useProcurementStore()
@@ -158,7 +161,9 @@ const activeTab = ref<ProcTab>('purchase-orders')
 // PURCHASE ORDERS TAB
 // ────────────────────────────────────────────────────────────
 const poSearch = ref('')
-const poStatusFilter = ref<PurchaseOrderStatus | ''>('')
+const poStatusFilter = ref<PurchaseOrderStatus | 'late' | ''>('')
+useRouteFilters({ status: poStatusFilter })
+const isLatePO = (po: PurchaseOrder) => ['ordered', 'partial-received'].includes(po.status) && !!po.expectedDelivery && po.expectedDelivery.slice(0, 10) < new Date().toISOString().slice(0, 10)
 
 const filteredPOs = computed(() => {
   let list = store.purchaseOrders
@@ -170,7 +175,9 @@ const filteredPOs = computed(() => {
       (po.sourceQuoteNumber?.toLowerCase().includes(q) ?? false),
     )
   }
-  if (poStatusFilter.value) {
+  if (poStatusFilter.value === 'late') {
+    list = list.filter(isLatePO)
+  } else if (poStatusFilter.value) {
     list = list.filter(po => po.status === poStatusFilter.value)
   }
   return list
@@ -1117,6 +1124,7 @@ function delayHideSQDropdown() { window.setTimeout(() => { showSQItemDropdown.va
           <select v-model="poStatusFilter" class="form-select toolbar-select">
             <option value="">All Statuses</option>
             <option v-for="(cfg, key) in statusConfig" :key="key" :value="key">{{ cfg.label }}</option>
+            <option value="late">Past delivery date</option>
           </select>
         </div>
       </div>
@@ -1141,7 +1149,7 @@ function delayHideSQDropdown() { window.setTimeout(() => { showSQItemDropdown.va
             <tr v-for="po in filteredPOs" :key="po.id">
               <td class="text-mono font-bold">{{ po.poNumber }}</td>
               <td class="text-muted whitespace-nowrap" :title="po.createdByName ? `Created by ${po.createdByName}` : undefined">{{ formatDate(po.createdAt) }}</td>
-              <td class="font-medium text-dark">{{ po.supplierName }}</td>
+              <td class="font-medium text-dark">{{ po.supplierName }} <span v-if="supplierCode(po.supplierName)" class="vendor-code">{{ supplierCode(po.supplierName) }}</span></td>
               <td><span :class="['badge badge-dot', statusConfig[po.status].badge]">{{ statusConfig[po.status].label }}</span></td>
               <td class="text-center">{{ po.items.length }}</td>
               <td class="text-right whitespace-nowrap font-bold">{{ po.currency }} {{ formatSAR(po.total) }}</td>
@@ -1213,7 +1221,7 @@ function delayHideSQDropdown() { window.setTimeout(() => { showSQItemDropdown.va
           <tbody>
             <tr v-for="sq in filteredSQs" :key="sq.id">
               <td class="text-mono font-bold">{{ sq.sqNumber }}</td>
-              <td class="font-medium text-dark">{{ sq.supplierName }}</td>
+              <td class="font-medium text-dark">{{ sq.supplierName }} <span v-if="supplierCode(sq.supplierName)" class="vendor-code">{{ supplierCode(sq.supplierName) }}</span></td>
               <td class="text-mono text-muted" style="font-size:0.75rem">{{ sq.supplierRef || '—' }}</td>
               <td><span :class="['badge badge-dot', sqStatusConfig[sq.status].badge]">{{ sqStatusConfig[sq.status].label }}</span></td>
               <td class="text-center">{{ sq.items.length }}</td>
@@ -1278,7 +1286,7 @@ function delayHideSQDropdown() { window.setTimeout(() => { showSQItemDropdown.va
               <td class="text-mono">
                 <span class="source-quote-link"><ShoppingCart :size="11" /> {{ gr.poNumber }}</span>
               </td>
-              <td class="font-medium text-dark">{{ gr.supplierName }}</td>
+              <td class="font-medium text-dark">{{ gr.supplierName }} <span v-if="supplierCode(gr.supplierName)" class="vendor-code">{{ supplierCode(gr.supplierName) }}</span></td>
               <td class="whitespace-nowrap">{{ formatDate(gr.receiveDate) }}</td>
               <td class="text-center">{{ gr.totalItems }}</td>
               <td class="text-right whitespace-nowrap font-bold">SAR {{ formatSAR(gr.totalLandingCost) }}</td>
@@ -1310,7 +1318,7 @@ function delayHideSQDropdown() { window.setTimeout(() => { showSQItemDropdown.va
           </div>
           <select v-model="catSupplierFilter" class="form-select toolbar-select">
             <option value="">All Suppliers</option>
-            <option v-for="name in supplierNames" :key="name" :value="name">{{ name }}</option>
+            <option v-for="name in supplierNames" :key="name" :value="name">{{ supplierCode(name) ? `${supplierCode(name)} · ${name}` : name }}</option>
           </select>
         </div>
       </div>
@@ -1336,7 +1344,7 @@ function delayHideSQDropdown() { window.setTimeout(() => { showSQItemDropdown.va
             <tr v-for="si in filteredCatalog" :key="si.id">
               <td class="text-mono font-medium">{{ si.productSku }}</td>
               <td class="font-medium text-dark">{{ si.productName }}</td>
-              <td>{{ si.supplierName }}</td>
+              <td>{{ si.supplierName }} <span v-if="supplierCode(si.supplierName)" class="vendor-code">{{ supplierCode(si.supplierName) }}</span></td>
               <td class="text-muted">{{ si.manufacturerName }}</td>
               <td class="text-right whitespace-nowrap font-bold">SAR {{ formatSAR(si.latestCost) }}</td>
               <td class="text-center">
@@ -1806,11 +1814,11 @@ function delayHideSQDropdown() { window.setTimeout(() => { showSQItemDropdown.va
                   <div class="sq-supplier-pick">
                     <input v-model="sqForm.supplierName" type="text" class="form-input" list="sq-supplier-options" placeholder="Type or select supplier..." />
                     <datalist id="sq-supplier-options">
-                      <option v-for="s in supplierOptions" :key="s.id" :value="s.name" />
+                      <option v-for="s in supplierOptions" :key="s.id" :value="s.name">{{ s.code }}</option>
                     </datalist>
                     <div v-if="!sqForm.supplierName" class="sq-supplier-chips">
                       <button v-for="s in supplierOptions.slice(0, 6)" :key="s.id" class="sq-supplier-chip" @click="selectSQSupplier(s)">
-                        {{ s.name }}
+                        {{ s.name }} <span v-if="s.code" class="vendor-code">{{ s.code }}</span>
                       </button>
                     </div>
                   </div>
@@ -2421,6 +2429,7 @@ function delayHideSQDropdown() { window.setTimeout(() => { showSQItemDropdown.va
 </template>
 
 <style scoped>
+.vendor-code { display: inline-block; padding: 0 6px; border: 1px solid var(--color-neutral-200); border-radius: var(--radius-sm); background: var(--color-neutral-50); color: var(--color-neutral-600); font-family: var(--font-mono); font-size: 11px; font-weight: 500; line-height: 16px; white-space: nowrap; }
 .view-attachments { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--color-neutral-200); }
 
 .procurement-page { padding: var(--space-6); }

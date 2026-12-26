@@ -7,7 +7,7 @@ October 7 closeout: Inventory holds link to accepted quote lines; combined hold/
 
 The main CRM views now use the backend instead of in-memory sample records. This batch adds missing workflow endpoints, fixes request/response mismatches, and persists quote-builder, procurement, inventory and supporting-module data. **This is a verified integration milestone, not production release approval.**
 
-Use [STATUS.md](../STATUS.md) for the completion backlog, [the original review](CRM_REVIEW.md) for historical findings, [local setup](LOCAL_DEVELOPMENT.md) to run the system, and [the endpoint inventory](API_ENDPOINTS.md) for all 187 registered routes and permissions. All business routes are under `/api/v1`.
+Use [STATUS.md](../STATUS.md) for the completion backlog, [the original review](CRM_REVIEW.md) for historical findings, [local setup](LOCAL_DEVELOPMENT.md) to run the system, and [the endpoint inventory](API_ENDPOINTS.md) for all 189 registered routes and permissions. All business routes are under `/api/v1`.
 
 ## Coverage by screen
 

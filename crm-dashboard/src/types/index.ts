@@ -104,6 +104,8 @@ export interface Opportunity extends BaseEntity {
   notes: string
   sites: CustomerSite[]
   currentQuote?: OpportunityQuoteRef | null
+  // The version that was sold; differs from currentQuote while a revision is open.
+  acceptedQuote?: OpportunityQuoteRef | null
   deliveryStatus?: DeliveryStatus
   projectManagerId?: string
   projectManagerName?: string
@@ -319,6 +321,10 @@ export interface Quote extends BaseEntity {
   opportunityId?: string
   contractId?: string
   isCurrent: boolean
+  // The accepted version still in force while this later version is not accepted.
+  acceptedVersion?: number
+  // The job this quote prices; contract quotes take it from their contract.
+  projectId?: string
   revisionReason?: string
   supersededAt?: string
   fxRate: number
@@ -379,7 +385,20 @@ export interface PriceBookEntry {
   discountPercent: number
 }
 
+// A named set of a book's items. Each item is charged at the book's price.
+export interface PriceBookKit {
+  id?: string
+  name: string
+  items: { kind: 'product' | 'service' | 'recurring'; itemId: string; quantity: number }[]
+}
+
 export interface PriceBook extends BaseEntity {
+  // Set when the list is fixed for one project: only its quotes use the list,
+  // and the prices cannot be changed inside the quote.
+  opportunityId?: string
+  opportunityNumber?: string
+  opportunityTitle?: string
+  kits?: PriceBookKit[]
   name: string
   type: PriceBookType
   description: string

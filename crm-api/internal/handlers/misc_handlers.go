@@ -126,7 +126,7 @@ func (h *PriceBookHandler) List(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
-	if err := q.Preload("Entries.Product").Preload("Entries.Service").Preload("Entries.RecurringService").Preload("Customer").Order(params.Sort + " " + params.Order).Scopes(pagination.Paginate(params)).Find(&items).Error; err != nil {
+	if err := bookDetail(q).Order(params.Sort + " " + params.Order).Scopes(pagination.Paginate(params)).Find(&items).Error; err != nil {
 		apiError(c, err)
 		return
 	}
@@ -134,7 +134,7 @@ func (h *PriceBookHandler) List(c *gin.Context) {
 }
 func (h *PriceBookHandler) Get(c *gin.Context) {
 	var item models.PriceBook
-	if err := h.db.Preload("Entries.Product").Preload("Entries.Service").Preload("Entries.RecurringService").Preload("Customer").First(&item, "id = ?", c.Param("id")).Error; err != nil {
+	if err := bookDetail(h.db).First(&item, "id = ?", c.Param("id")).Error; err != nil {
 		apiError(c, err)
 		return
 	}
@@ -150,7 +150,7 @@ func (h *PriceBookHandler) save(c *gin.Context, create bool) {
 			return
 		}
 	}
-	if !bindFields(c, &item, map[string]string{"name": "required,max=200", "type": "required,oneof=standard volume contract promotional customer-specific", "description": "max=5000", "customerId": "", "contractId": "", "validFrom": "", "validTo": "", "isActive": ""}) {
+	if !bindFields(c, &item, map[string]string{"name": "required,max=200", "type": "required,oneof=standard volume contract promotional customer-specific", "description": "max=5000", "customerId": "", "contractId": "", "opportunityId": "", "validFrom": "", "validTo": "", "isActive": ""}) {
 		return
 	}
 	active := item.IsActive
@@ -159,6 +159,9 @@ func (h *PriceBookHandler) save(c *gin.Context, create bool) {
 			return err
 		}
 		if err := optionalExists(tx, &models.Contract{}, item.ContractID); err != nil {
+			return err
+		}
+		if err := bindProject(tx, &item); err != nil {
 			return err
 		}
 		if item.ValidFrom != nil && item.ValidTo != nil && item.ValidTo.Before(*item.ValidFrom) {
@@ -189,7 +192,7 @@ func (h *PriceBookHandler) save(c *gin.Context, create bool) {
 		apiError(c, err)
 		return
 	}
-	if err := h.db.Preload("Entries.Product").Preload("Entries.Service").Preload("Entries.RecurringService").Preload("Customer").First(&item, "id = ?", item.ID).Error; err != nil {
+	if err := bookDetail(h.db).First(&item, "id = ?", item.ID).Error; err != nil {
 		apiError(c, err)
 		return
 	}
@@ -454,7 +457,10 @@ func (h *PriceBookHandler) SaveEntry(c *gin.Context) {
 		if err := priceEntry(tx, &item); err != nil {
 			return err
 		}
-		return tx.Omit(clause.Associations).Save(&item).Error
+		if err := tx.Omit(clause.Associations).Save(&item).Error; err != nil {
+			return err
+		}
+		return checkKits(tx, book.ID)
 	})
 	if err != nil {
 		if !c.Writer.Written() {
@@ -520,6 +526,8 @@ func (h *PriceBookHandler) ReplaceEntries(c *gin.Context) {
 			RecurringServiceID *uuid.UUID `json:"recurringServiceId"`
 			CustomPrice        float64    `json:"customPrice" validate:"gte=0,lte=100000000000"`
 		} `json:"entries" validate:"max=1000,dive"`
+		// Absent leaves the kits as they are.
+		Kits *[]kitInput `json:"kits" validate:"omitempty,max=200,dive"`
 	}
 	if !v.BindStrict(c, &req) {
 		return
@@ -554,7 +562,12 @@ func (h *PriceBookHandler) ReplaceEntries(c *gin.Context) {
 				return err
 			}
 		}
-		return nil
+		if req.Kits != nil {
+			if err := replaceKits(tx, book.ID, *req.Kits); err != nil {
+				return err
+			}
+		}
+		return checkKits(tx, book.ID)
 	})
 	if err != nil {
 		apiError(c, err)
@@ -563,13 +576,22 @@ func (h *PriceBookHandler) ReplaceEntries(c *gin.Context) {
 	h.Get(c)
 }
 func (h *PriceBookHandler) DeleteEntry(c *gin.Context) {
-	result := h.db.Where("price_book_id = ?", c.Param("id")).Delete(&models.PriceBookEntry{}, "id = ?", c.Param("entryId"))
-	if result.Error != nil {
-		apiError(c, result.Error)
-		return
-	}
-	if result.RowsAffected != 1 {
-		response.NotFound(c, "Entry not found")
+	err := h.db.Transaction(func(tx *gorm.DB) error {
+		var book models.PriceBook
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&book, "id = ?", c.Param("id")).Error; err != nil {
+			return err
+		}
+		result := tx.Where("price_book_id = ?", book.ID).Delete(&models.PriceBookEntry{}, "id = ?", c.Param("entryId"))
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return checkKits(tx, book.ID)
+	})
+	if err != nil {
+		apiError(c, err)
 		return
 	}
 	response.NoContent(c)

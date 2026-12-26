@@ -128,6 +128,9 @@ func (h *ProcurementHandler) savePO(c *gin.Context, create bool) {
 			return err
 		}
 		po.OpportunityID = opportunityID
+		if accepted != nil && po.SourceQuoteID != nil {
+			po.SourceQuoteID = &accepted.ID
+		}
 		for _, line := range req.Items {
 			if line.QuoteLineItemID == nil && accepted != nil {
 				id, ok := jobLineIDs[line.ProductID]

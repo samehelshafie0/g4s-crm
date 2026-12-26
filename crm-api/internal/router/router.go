@@ -374,6 +374,9 @@ func Setup(db *gorm.DB, cfg *config.Config) *gin.Engine {
 		dash.GET("/alerts", dashH.Alerts)
 	}
 
+	// Each alert checks its own permission, so any signed-in user may ask.
+	protected.GET("/notifications", dashH.Notifications)
+
 	protected.GET("/catalog", middleware.Authorize("products:read"), productH.Catalog)
 	// Reads an uploaded vendor PDF without storing it; used by both importers.
 	protected.POST("/extract/pdf-tables", middleware.AuthorizeAny("products:create", "procurement:create"), extractH.PDFTables)

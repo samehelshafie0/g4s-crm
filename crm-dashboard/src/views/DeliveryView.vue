@@ -5,6 +5,7 @@ import { Search, Pencil, X, ExternalLink } from 'lucide-vue-next'
 import { opportunitiesService, usersService } from '@/services'
 import { allPages } from '@/services/collections'
 import { errorMessage } from '@/services/payload'
+import { useRouteFilters } from '@/composables/useRouteFilters'
 import { useAuthStore } from '@/stores/auth'
 import type { DeliveryStatus, Opportunity } from '@/types'
 
@@ -26,11 +27,14 @@ const managers = ref<{ id: string; name: string }[]>([])
 const loading = ref(false)
 const error = ref('')
 const search = ref('')
-const statusFilter = ref<DeliveryStatus | ''>('')
+const statusFilter = ref<DeliveryStatus | 'unassigned' | 'late' | ''>('')
+useRouteFilters({ status: statusFilter })
 const openOnly = ref(true)
 
 const money = (v?: number) => (v == null ? '—' : `SAR ${v.toLocaleString('en-SA', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`)
 const day = (d?: string | null) => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—')
+// What the customer bought: the accepted version, even while a revision is being agreed.
+const soldQuote = (o: Opportunity) => o.acceptedQuote ?? o.currentQuote
 const isLate = (o: Opportunity) =>
   !!o.targetEndDate && !['completed', 'cancelled'].includes(o.deliveryStatus ?? '') && new Date(o.targetEndDate).getTime() < Date.now()
 
@@ -57,7 +61,9 @@ onMounted(async () => {
 const filtered = computed(() => {
   const q = search.value.toLowerCase().trim()
   return jobs.value.filter((o) => {
-    if (statusFilter.value && o.deliveryStatus !== statusFilter.value) return false
+    if (statusFilter.value === 'late') { if (!isLate(o)) return false }
+    else if (statusFilter.value === 'unassigned') { if (o.projectManagerId || ['completed', 'cancelled'].includes(o.deliveryStatus ?? '')) return false }
+    else if (statusFilter.value && o.deliveryStatus !== statusFilter.value) return false
     if (!q) return true
     return o.title.toLowerCase().includes(q) || o.customerName.toLowerCase().includes(q) || (o.currentQuote?.quoteNumber ?? '').toLowerCase().includes(q)
   })
@@ -160,6 +166,8 @@ async function save() {
         <select v-model="statusFilter" class="form-select toolbar-select">
           <option value="">All statuses</option>
           <option v-for="s in statuses" :key="s.value" :value="s.value">{{ s.label }}</option>
+          <option value="unassigned">No project manager</option>
+          <option value="late">Past target date</option>
         </select>
         <label class="open-only"><input v-model="openOnly" type="checkbox" @change="load" /> Hide completed and cancelled</label>
       </div>
@@ -180,12 +188,12 @@ async function save() {
           <tr v-for="o in filtered" :key="o.id">
             <td class="font-semibold"><a href="#" class="row-link" @click.prevent="router.push(`/opportunities/${o.id}`)">{{ o.title }}</a><div class="text-xs text-muted text-mono">{{ o.opportunityNumber }}</div></td>
             <td>{{ o.customerName }}</td>
-            <td class="text-mono">{{ o.currentQuote ? `${o.currentQuote.quoteNumber} v${o.currentQuote.version}` : '—' }}</td>
+            <td class="text-mono">{{ soldQuote(o) ? `${soldQuote(o)?.quoteNumber} v${soldQuote(o)?.version}` : '—' }}</td>
             <td><span class="badge badge-dot" :class="statusInfo(o.deliveryStatus)?.badge">{{ statusInfo(o.deliveryStatus)?.label ?? '—' }}</span></td>
             <td>{{ o.projectManagerName || '—' }}</td>
             <td class="whitespace-nowrap">{{ day(o.startDate) }}</td>
             <td class="whitespace-nowrap" :class="{ 'text-danger': isLate(o) }">{{ day(o.targetEndDate) }}</td>
-            <td class="text-right text-mono">{{ money(o.currentQuote?.total) }}</td>
+            <td class="text-right text-mono">{{ money(soldQuote(o)?.total) }}</td>
             <td class="text-right text-mono">{{ money(o.actualValue) }}</td>
             <td>
               <div class="table-actions">
@@ -252,6 +260,14 @@ async function save() {
 
 <style scoped>
 .delivery-page { padding: var(--space-6); }
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--space-4); margin-bottom: var(--space-6); }
+.kpi-card { padding: var(--space-4) var(--space-5); }
+.kpi-label { margin: 0; font-size: var(--text-sm); color: var(--color-neutral-500); }
+.kpi-value { margin: 4px 0 0; font-size: var(--text-2xl); font-weight: var(--font-bold); color: var(--color-neutral-900); }
+.kpi-value.text-danger { color: var(--color-danger); }
+.toolbar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-5); flex-wrap: wrap; }
+.toolbar-search { flex: 1 1 260px; }
+.toolbar-select { width: 200px; }
 .open-only { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); white-space: nowrap; }
 .row-link { color: inherit; text-decoration: none; }
 .row-link:hover { text-decoration: underline; }

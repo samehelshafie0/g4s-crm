@@ -39,7 +39,7 @@ onUnmounted(() => window.removeEventListener('beforeunload', warnBeforeUnload))
 onBeforeRouteLeave(() => !hasOpenEntry() || window.confirm('Leave product entry? Any unsaved changes will be lost.'))
 async function onImported() { products.value = await allPages(productsService.list) }
 
-onMounted(async () => { try { const [items, manufacturers] = await Promise.all([allPages(productsService.list), allPages(manufacturersService.list)]); products.value = items; mfrList.push(...manufacturers); openFromRoute() } catch (e) { window.alert(errorMessage(e)) } })
+onMounted(async () => { try { const [items, manufacturers] = await Promise.all([allPages(productsService.list), auth.can('manufacturers:read') ? allPages(manufacturersService.list) : []]); products.value = items; mfrList.push(...manufacturers); openFromRoute() } catch (e) { window.alert(errorMessage(e)) } })
 
 function uid(): string { return Math.random().toString(36).slice(2, 11) }
 

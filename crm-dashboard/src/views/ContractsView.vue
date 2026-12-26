@@ -3,6 +3,7 @@ import { useAuthStore } from '@/stores/auth'
 const auth = useAuthStore()
 import { contractsService, customersService, quotesService } from '@/services'
 import { useRouter } from 'vue-router'
+import { useRouteFilters } from '@/composables/useRouteFilters'
 import { allPages } from '@/services/collections'
 import { errorMessage } from '@/services/payload'
 import { onMounted, ref, computed } from 'vue'
@@ -77,7 +78,8 @@ const statusBadge: Record<ContractStatus, string> = {
 
 const contracts = ref<Contract[]>([])
 const searchQuery = ref('')
-const filterStatus = ref<ContractStatus | ''>('')
+const filterStatus = ref<ContractStatus | 'expiring' | ''>('')
+useRouteFilters({ status: filterStatus })
 const filterType = ref<ContractType | ''>('')
 
 const filteredContracts = computed(() => {
@@ -90,18 +92,20 @@ const filteredContracts = computed(() => {
       c.customerName.toLowerCase().includes(q),
     )
   }
-  if (filterStatus.value) list = list.filter(c => c.status === filterStatus.value)
+  if (filterStatus.value === 'expiring') list = list.filter(expiresSoon)
+  else if (filterStatus.value) list = list.filter(c => c.status === filterStatus.value)
   if (filterType.value) list = list.filter(c => c.type === filterType.value)
   return list
 })
 
 const activeCount = computed(() => contracts.value.filter(c => c.status === 'active').length)
 const totalValue = computed(() => contracts.value.filter(c => c.status === 'active').reduce((a, c) => a + c.value, 0))
-const expiringSoon = computed(() => {
+function expiresSoon(c: Contract) {
   const cutoff = new Date()
   cutoff.setDate(cutoff.getDate() + 30)
-  return contracts.value.filter(c => c.status === 'active' && new Date(c.endDate) <= cutoff).length
-})
+  return c.status === 'active' && new Date(c.endDate) <= cutoff
+}
+const expiringSoon = computed(() => contracts.value.filter(expiresSoon).length)
 const renewedThisYear = computed(() => contracts.value.filter(c => c.status === 'renewed').length)
 
 // Modal state
@@ -295,6 +299,7 @@ function daysRemaining(endDate: string): number {
         <select v-model="filterStatus" class="form-select toolbar-select">
           <option value="">All Statuses</option>
           <option v-for="(label, key) in statusLabels" :key="key" :value="key">{{ label }}</option>
+          <option value="expiring">Expiring within 30 days</option>
         </select>
         <select v-model="filterType" class="form-select toolbar-select">
           <option value="">All Types</option>

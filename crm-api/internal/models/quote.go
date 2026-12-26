@@ -77,6 +77,13 @@ type Quote struct {
 	ApprovedAt            *time.Time      `json:"approvedAt,omitempty"`
 	CreatedByID           *uuid.UUID      `gorm:"type:uuid" json:"createdById,omitempty"`
 	CreatedBy             *User           `gorm:"foreignKey:CreatedByID" json:"createdBy,omitempty"`
+
+	// AcceptedVersion is the version that stands as the sale while this one, a
+	// later revision, has not been accepted. ProjectID is the job the quote prices:
+	// its opportunity, or for a contract quote the job the contract came from.
+	// Both are worked out when read.
+	AcceptedVersion *int       `gorm:"-" json:"acceptedVersion,omitempty"`
+	ProjectID       *uuid.UUID `gorm:"-" json:"projectId,omitempty"`
 }
 
 func RoundMoney(value float64) float64 { return math.Round(value*100) / 100 }
@@ -129,6 +136,8 @@ type QuoteLineItem struct {
 	ServiceID          *uuid.UUID `gorm:"type:uuid" json:"serviceId,omitempty"`
 	RecurringServiceID *uuid.UUID `gorm:"type:uuid" json:"recurringServiceId,omitempty"`
 
+	// OriginLineID is the line this one was first copied from by a revision.
+	OriginLineID        *uuid.UUID        `gorm:"type:uuid" json:"-"`
 	SupplierQuoteItemID *uuid.UUID        `gorm:"type:uuid" json:"supplierQuoteItemId,omitempty"`
 	QuoteID             uuid.UUID         `gorm:"type:uuid;not null;index" json:"quoteId"`
 	SiteID              *uuid.UUID        `gorm:"type:uuid" json:"siteId,omitempty"`

@@ -5,24 +5,8 @@ import (
 	"g4s-crm/api/pkg/response"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"gorm.io/gorm"
-	"time"
 )
 
-func eligiblePriceBook(db *gorm.DB, id *uuid.UUID, customerID uuid.UUID) error {
-	if id == nil {
-		return nil
-	}
-	var book models.PriceBook
-	if err := db.First(&book, "id = ?", id).Error; err != nil {
-		return err
-	}
-	today := time.Now().Truncate(24 * time.Hour)
-	if !book.IsActive || (book.CustomerID != nil && *book.CustomerID != customerID) || (book.ValidFrom != nil && book.ValidFrom.After(today)) || (book.ValidTo != nil && book.ValidTo.Before(today)) {
-		return invalid("Price book is not eligible for this customer or date")
-	}
-	return nil
-}
 func (h *ProductHandler) Catalog(c *gin.Context) {
 	products := []models.Product{}
 	services := []models.CatalogService{}

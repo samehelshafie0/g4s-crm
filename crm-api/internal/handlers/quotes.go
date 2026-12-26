@@ -54,6 +54,10 @@ func (h *QuoteHandler) List(c *gin.Context) {
 		apiError(c, err)
 		return
 	}
+	if err := markAccepted(h.db, quotes); err != nil {
+		apiError(c, err)
+		return
+	}
 	response.OKWithMeta(c, quotes, pagination.BuildMeta(params, total))
 }
 
@@ -64,7 +68,18 @@ func (h *QuoteHandler) Get(c *gin.Context) {
 		response.NotFound(c, "Quote not found")
 		return
 	}
-	response.OK(c, quote)
+	quotes := []models.Quote{quote}
+	if err := markAccepted(h.db, quotes); err != nil {
+		apiError(c, err)
+		return
+	}
+	project, err := quoteProject(h.db, quote.OpportunityID, quote.ContractID)
+	if err != nil {
+		apiError(c, err)
+		return
+	}
+	quotes[0].ProjectID = project
+	response.OK(c, quotes[0])
 }
 
 type quoteLineRequest struct {
@@ -147,8 +162,8 @@ func (h *QuoteHandler) Create(c *gin.Context) {
 			}
 			number = fmt.Sprintf("QT-%s-%02d", contract.ContractNumber, raised+1)
 		}
-		if err := eligiblePriceBook(tx, req.PriceBookID, req.CustomerID); err != nil {
-			return errInvalidRelationship
+		if err := eligiblePriceBook(tx, req.PriceBookID, req.CustomerID, req.OpportunityID, req.ContractID); err != nil {
+			return err
 		}
 		if err := validateQuoteTeam(tx, c, req.TeamID); err != nil {
 			return err
@@ -180,9 +195,12 @@ func (h *QuoteHandler) Create(c *gin.Context) {
 					return errInvalidRelationship
 				}
 			}
-			line := models.QuoteLineItem{Category: input.Category, ProductID: input.ProductID, SKU: input.SKU, Description: input.Description, Quantity: float64(input.Quantity), UnitCost: input.UnitCost, UnitPrice: input.UnitPrice, SortOrder: index}
+			line := models.QuoteLineItem{Source: "product", Category: input.Category, ProductID: input.ProductID, SKU: input.SKU, Description: input.Description, Quantity: float64(input.Quantity), UnitCost: input.UnitCost, UnitPrice: input.UnitPrice, SortOrder: index}
 			line.Calculate()
 			quote.LineItems = append(quote.LineItems, line)
+		}
+		if err := applyFixedPrices(tx, &quote, quote.LineItems); err != nil {
+			return err
 		}
 		quote.Recalculate()
 		if err := tx.Create(&quote).Error; err != nil {
@@ -341,6 +359,14 @@ func (h *QuoteHandler) changeStatus(c *gin.Context, from, to models.QuoteStatus)
 			}
 			if !hasItem {
 				return errQuoteState
+			}
+			if err := checkRevisedSale(tx, quote); err != nil {
+				return err
+			}
+		}
+		if to == models.QuoteStatusAccepted {
+			if err := replaceSale(tx, quote); err != nil {
+				return err
 			}
 		}
 		quote.Status = to

@@ -182,8 +182,8 @@ func testModuleAPIs(t *testing.T, db *gorm.DB, r *gin.Engine, token, customerID 
 		if current["version"] != float64(2) || current["id"] != quoteID {
 			t.Fatal(current)
 		}
-		// The accepted version is the deal; it is not reopened.
-		call(t, "POST", "/quotes/"+quoteID+"/revisions", m("reason", "too late"), 422)
+		// The accepted version is the deal; it is not edited in place.
+		call(t, "PATCH", "/quotes/"+quoteID, m("notes", "too late"), 422)
 		superseded := call(t, "GET", "/quotes/"+oldID, nil, 200)
 		if superseded["isCurrent"] != false || superseded["supersededAt"] == nil {
 			t.Fatal(superseded)

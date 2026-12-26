@@ -60,6 +60,11 @@ func (h *ManufacturerHandler) save(c *gin.Context, create bool) {
 		response.BadRequest(c, "Name is required")
 		return
 	}
+	item.Code = strings.TrimSpace(item.Code)
+	if item.Code == "" {
+		response.BadRequest(c, "Vendor code is required")
+		return
+	}
 	active := item.IsActive
 	if err := h.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "vendor:"+strings.ToLower(item.Name)).Error; err != nil {
@@ -71,6 +76,22 @@ func (h *ManufacturerHandler) save(c *gin.Context, create bool) {
 		}
 		if count > 0 {
 			return errDuplicateVendor
+		}
+		// The code tells suppliers apart, so it is unique whatever its case. A
+		// deleted vendor still holds its code: old documents may carry it.
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "vendor-code:"+strings.ToLower(item.Code)).Error; err != nil {
+			return err
+		}
+		var holder models.Manufacturer
+		err := tx.Unscoped().Where("lower(btrim(code)) = lower(?) AND id <> ?", item.Code, item.ID).First(&holder).Error
+		if err == nil {
+			if holder.DeletedAt.Valid {
+				return conflict("Vendor code " + item.Code + " belonged to " + holder.Name + ", which was deleted; choose another code")
+			}
+			return conflict("Vendor code " + item.Code + " is already used by " + holder.Name)
+		}
+		if err != gorm.ErrRecordNotFound {
+			return err
 		}
 		if err := tx.Omit(clause.Associations).Save(&item).Error; err != nil {
 			return err

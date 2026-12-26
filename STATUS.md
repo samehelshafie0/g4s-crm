@@ -1,17 +1,35 @@
 # G4S CRM — current status and work plan
 
-**Last updated:** 2026-11-19
-**Current phase:** meeting fixes and durable quotation price history prepared for the owner to deploy from `feature/opportunity-flow`; quotation visual follow-up completed. [Test-server runbook](docs/TEST_SERVER_DEPLOY.md). Server deployment and health verification are pending the owner's execution. Live-data decisions and production release gates remain.
+**Last updated:** 2026-12-26
+**Current phase:** meeting fixes and durable quotation price history deployed to the client test droplet from `feature/opportunity-flow` at `3fa811d`. The December screenshot changes are on the same branch and wait for the owner to deploy them (migration 21). [Test-server runbook](docs/TEST_SERVER_DEPLOY.md). Live-data decisions and production release gates remain.
 **Release state:** not ready for production.
 **Primary objective:** make customers → opportunities → quotes → contracts work end to end, then finish remaining modules and deploy to the owner's server.
 **Detailed findings:** [docs/CRM_REVIEW.md](docs/CRM_REVIEW.md).
-**Current API coverage:** [docs/API_COVERAGE.md](docs/API_COVERAGE.md); [187-route inventory](docs/API_ENDPOINTS.md).
+**Current API coverage:** [docs/API_COVERAGE.md](docs/API_COVERAGE.md); [189-route inventory](docs/API_ENDPOINTS.md).
 
-## Current task — quotation price history and lifecycle review (2026-11-13)
+## Current task — eight requested screen changes (2026-12-26)
+
+**DONE; pushed to `feature/opportunity-flow`; not yet deployed.** The owner's screenshots named the tasks; the owner chose the behaviour marked *(owner)*.
+
+- **Notification bell** in the header: quotes to approve/send, expired or expiring quotes, orders to approve or late, low stock, won jobs without a manager or past target, contracts to activate or expiring. `GET /notifications` counts only what the user may act on; each alert opens the list already filtered.
+- **Quotations list:** Columns menu chooses what to display, remembered per browser; Quote # always shows.
+- **Fixed project price list** *(owner)*: a price book can name one project. Only that project's quotes (and its contract quotes) can use it, and its prices and line discounts are locked in the quote. The API applies the prices on every save.
+- **Won and approved quotes** *(owner)*: an accepted quote can be revised. The accepted version stays the sale, in the history and in all totals, until the new version is accepted; stock holds and orders then move to it. A revision that cuts a line below what is already held or ordered is refused.
+- **Quote builder:** Hide summary and Hide details widen the items table; totals stay in one line.
+- **Import:** every visible sheet of a workbook is reviewed together with a Sheet column, per-sheet tick boxes and column mapping. Our own template still reads Products only.
+- **Kits** *(owner)*: named sets of items and quantities inside a price book. Adding one to a quote adds a heading and one line per item at the book's prices.
+- **Vendor code:** suggested from the name, unique whatever its case, and shown beside supplier names in Procurement and in the import.
+- Migration **000021** required. Rehearsed on a local copy of an older database: applied once, repeated safely, quotes unchanged.
+- **PASS:** full PostgreSQL/race suite **172.9s**, **37 frontend tests**, production build/type checking, Go vet, whitespace. Every changed screen was checked in the browser on a throwaway database, and the bell at phone width.
+- **Smoke test PASS (browser, throwaway database):** all 18 pages as administrator and as sales executive. Normal flow by click: customer → opportunity → quote → submit → approve → send → accept → PDF → purchase order → approve → order → receive → contract. Quote v2 was accepted while v1 had goods on order: the order and stock followed it, and a cut below the ordered quantity was refused. Dispatch and completing a delivery were covered by the API tests, not by click.
+- **Older defects found and fixed in the smoke test:** the builder total could differ from the saved quote and PDF by 0.01; Products showed an error and no products to users without manufacturer access (sales); the Delivery counters and filters had no layout.
+- **Known limits:** the quote-level discount is still allowed with a fixed list; an existing contract keeps its original value after a revised sale; the quotations list labels USD quotes as SAR (existing issue, not changed).
+
+## Previous task — quotation price history and lifecycle review (2026-11-13)
 
 **DONE locally — implementation, automated/lifecycle checks and requested visual follow-up completed.** [Price history and review report](docs/QUOTATION_PRICE_HISTORY.md).
 
-- **19 November deployment preparation:** reran the full PostgreSQL/race suite (integration package **77.579s**), **31 frontend tests**, production build/type checking, Go vet and whitespace checks: all passed. Owner will execute the updated droplet commands in the deployment runbook; server verification remains pending.
+- **19 November deployment preparation:** reran the full PostgreSQL/race suite (integration package **77.579s**), **31 frontend tests**, production build/type checking, Go vet and whitespace checks: all passed. The owner ran the deployment on the droplet. The pre-migration database and upload backups succeeded, all four containers reported healthy, the API returned ready and the frontend returned ok. A browser sign-in on the deployed site is still unverified.
 - Owner confirmed **Accepted quotation = sale**. Added accepted-sale history for this customer and other accessible customers, plus a separate per-user comparison permission.
 - Migration **000020** preserves supplier offer snapshots across edits/deletion and records quotation acceptance time; older acceptance dates are explicitly estimated. Existing overwritten supplier prices cannot be recovered.
 - Builder history now separates customer sales and supplier offers; reusing net prices accounts for both discounts and pinned currency rates without changing cost. Customer records default to accepted sales; products expose retained supplier offer history.

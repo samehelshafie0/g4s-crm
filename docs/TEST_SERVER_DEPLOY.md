@@ -139,12 +139,16 @@ The API trusts forwarded client addresses only from private and loopback address
 
 ## 8. Updating the test server
 
-For the 19 November meeting-fix/price-history batch, use `feature/opportunity-flow`. Back up before updating, build while the existing app is running, then stop the web/API services while migrations run. Keep PostgreSQL, Redis, uploaded documents and signing keys in place.
+For the December batch (locked project price lists, kits, revising accepted quotes, the notification bell and multi-sheet import), use `feature/opportunity-flow`. The script backs up first, builds while the existing app is running, then stops the web and API services while migrations run. PostgreSQL, Redis, uploaded documents and signing keys stay in place.
+
+Sign in to the server first, then paste the whole block. The outer brackets matter: they make the shell read everything before running anything, so a failure stops the update without closing your SSH session or sending the remaining lines to another shell.
 
 ```bash
+(
 set -euo pipefail
 cd /opt/g4s-crm
 test -z "$(git status --porcelain --untracked-files=no)" || { echo "Tracked server files have local edits; stop and review them."; exit 1; }
+echo "Updating from commit $(git rev-parse --short HEAD)"
 ./scripts/backup.sh
 git fetch origin
 git switch feature/opportunity-flow
@@ -157,9 +161,13 @@ docker compose up -d --wait --wait-timeout 180
 docker compose ps
 docker compose exec -T api wget -qO- http://127.0.0.1:8080/ready
 docker compose exec -T frontend wget -qO- http://127.0.0.1/health
+echo "Update finished at commit $(git rev-parse --short HEAD)"
+)
 ```
 
-The new batch requires migrations 19 and 20. If any command fails, stop and inspect the error before continuing. In particular, do not start the new API after a failed migration. Migrations only move forward. To roll back, restore the backup taken before the update and redeploy the previous commit.
+The update succeeded only if the last line says `Update finished`. This batch adds migration 21 to the 20 already on the server; it needs no new settings in `.env`. Users should reload any open CRM page afterwards.
+
+If any command fails, stop and inspect the error before continuing. In particular, do not start the new API after a failed migration. Migrations only move forward. To roll back, restore the backup taken before the update and redeploy the commit printed at the start.
 
 ## 9. Health checks
 

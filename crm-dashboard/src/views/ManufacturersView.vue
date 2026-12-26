@@ -2,7 +2,8 @@
 import { manufacturersService } from '@/services'
 import { allPages } from '@/services/collections'
 import { errorMessage } from '@/services/payload'
-import { onMounted, ref, computed } from 'vue'
+import { sameMaster, suggestCode } from '@/services/catalogMasters'
+import { onMounted, ref, computed, watch } from 'vue'
 import {
   Plus,
   Search,
@@ -71,8 +72,16 @@ const filteredManufacturers = computed(() => {
   return list
 })
 
+// The code follows the name until the user types their own.
+const codeTyped = ref(false)
+watch(() => form.value.name, name => {
+  if (!editingId.value && !codeTyped.value) form.value.code = name.trim() ? suggestCode(name, manufacturers.value.map(m => m.code)) : ''
+})
+const codeOwner = computed(() => form.value.code.trim() ? manufacturers.value.find(m => m.id !== editingId.value && sameMaster(m.code, form.value.code)) : undefined)
+
 function openAddModal() {
   editingId.value = null
+  codeTyped.value = false
   form.value = defaultForm()
   newCategoryName.value = ''
   showModal.value = true
@@ -250,8 +259,9 @@ async function deleteManufacturer(id: string) {
                 <input list="existing-vendors" v-model="form.name" type="text" class="form-input" placeholder="e.g. Hikvision" />
               </div>
               <div class="form-group">
-                <label class="form-label">Code <span class="required">*</span></label>
-                <input v-model="form.code" type="text" class="form-input" placeholder="e.g. HIK" />
+                <label class="form-label" for="vendor-code">Vendor code <span class="required">*</span></label>
+                <input id="vendor-code" v-model="form.code" type="text" class="form-input text-mono" maxlength="50" placeholder="e.g. HIK" :aria-invalid="!!codeOwner" aria-describedby="vendor-code-hint" @input="codeTyped = !!form.code.trim()" />
+                <p id="vendor-code-hint" :class="['vendor-code-hint', codeOwner && 'vendor-code-hint--error']">{{ codeOwner ? `Already used by ${codeOwner.name}. Choose another code.` : 'Unique for each vendor. Suggested from the name; you can change it.' }}</p>
               </div>
               <div class="form-group">
                 <label class="form-label">Type <span class="required">*</span></label>
@@ -319,7 +329,7 @@ async function deleteManufacturer(id: string) {
 
           <div class="modal-footer">
             <button class="btn btn-secondary" @click="showModal = false">Cancel</button>
-            <button class="btn btn-primary" :disabled="!form.name || !form.code" @click="saveManufacturer">
+            <button class="btn btn-primary" :disabled="saving || !form.name.trim() || !form.code.trim() || !!codeOwner" @click="saveManufacturer">
               {{ editingId ? 'Save Changes' : 'Add Vendor' }}
             </button>
           </div>
@@ -331,6 +341,8 @@ async function deleteManufacturer(id: string) {
 </template>
 
 <style scoped>
+.vendor-code-hint { margin: 4px 0 0; font-size: var(--text-xs); color: var(--color-neutral-500); }
+.vendor-code-hint--error { color: var(--color-danger); }
 .manufacturers-page {
   padding: var(--space-6);
 }

@@ -12,6 +12,7 @@ import {
   parseFile,
   parseCSVText,
   parseRowMatrix,
+  parseWorkbook,
   getMappedValue,
   getMappedNumber,
   getMappedInt,
@@ -30,7 +31,11 @@ const error = ref('')
 // ── Parsing ──────────────────────────────────────────────────
 const fileName = ref('')
 const pasteText = ref('')
-const parsed = ref<ParseResult | null>(null)
+// A workbook's sheets are reviewed together; other files have one unnamed sheet.
+interface Sheet { name: string; result: ParseResult; include: boolean; priced: number }
+const sheets = ref<Sheet[]>([])
+const mappedSheet = ref(0)
+const parsed = computed(() => sheets.value[mappedSheet.value]?.result)
 
 interface Draft {
   vendorName: string
@@ -39,6 +44,7 @@ interface Draft {
   currency: string
   fxRate: number | undefined
   include: boolean
+  sheet: number
   sku: string
   name: string
   description: string
@@ -49,11 +55,12 @@ interface Draft {
 
 const drafts = ref<Draft[]>([])
 
-function buildDrafts(result: ParseResult) {
+function readDrafts(result: ParseResult, sheet: number): Draft[] {
   const { headers, mappedColumns } = result
-  drafts.value = result.rows
+  return result.rows
     .map(row => ({
       include: true,
+      sheet,
       vendorName: getMappedValue(row, 'vendorName', headers, mappedColumns).trim(),
       manufacturerName: getMappedValue(row, 'manufacturer', headers, mappedColumns).trim(),
       categoryName: getMappedValue(row, 'category', headers, mappedColumns).trim(),
@@ -69,9 +76,25 @@ function buildDrafts(result: ParseResult) {
     // A row with no part number or no price is not something we can cost.
     .filter(d => d.sku || d.name)
     .map(d => ({ ...d, include: Boolean(d.sku && d.name && d.unitCost > 0) }))
-  parsed.value = result
+}
+
+// A sheet with no priced rows (a cover page, terms) starts left out, but stays
+// listed so that it can be mapped and included.
+function review(parts: { name: string; result: ParseResult }[]) {
+  const read = parts.map(part => ({ ...part, priced: pricedRows(part.result) }))
+  const anyPriced = read.some(part => part.priced > 0)
+  sheets.value = read.map(part => ({ ...part, include: part.result.rows.length > 0 && (part.priced > 0 || !anyPriced) }))
+  mappedSheet.value = Math.max(0, sheets.value.findIndex(sheet => sheet.include))
+  drafts.value = sheets.value.flatMap((sheet, index) => readDrafts(sheet.result, index))
+  shownRows.value = rowStep
   step.value = 'review'
 }
+
+// Very long price lists are drawn in steps so that the review stays quick.
+const rowStep = 300
+const shownRows = ref(rowStep)
+const activeDrafts = computed(() => drafts.value.filter(d => sheets.value[d.sheet]?.include))
+const multiSheet = computed(() => sheets.value.length > 1)
 
 /**
  * A PDF can be read two ways and neither wins on every layout: the server's
@@ -94,7 +117,7 @@ function useReading(index: number) {
   const reading = readings.value[index]
   if (!reading) return
   activeReading.value = index
-  buildDrafts(reading.result)
+  review([{ name: '', result: reading.result }])
 }
 
 async function readFile(file?: File) {
@@ -132,6 +155,14 @@ async function readFile(file?: File) {
           : `${reason} Paste the rows below, or use the Excel template.`
         return
       }
+    } else if (/\.(xlsx|xls|xlsb|xlsm|ods)$/i.test(file.name)) {
+      const parts = await parseWorkbook(file).catch(() => [])
+      if (!parts.some(part => part.result.rows.length)) {
+        error.value = 'No product rows could be read from this workbook. Paste the rows below, or use the Excel template.'
+        return
+      }
+      review(parts)
+      return
     } else {
       const out = await parseFile(file)
       if ('error' in out) {
@@ -165,7 +196,7 @@ function usePastedText() {
     return
   }
   fileName.value = fileName.value || 'Pasted rows'
-  buildDrafts(result)
+  review([{ name: '', result }])
 }
 
 async function downloadTemplateFile() {
@@ -207,7 +238,12 @@ const mappingFields = [
 ] as const
 
 function applyMapping() {
-  if (parsed.value) buildDrafts(parsed.value)
+  const sheet = sheets.value[mappedSheet.value]
+  if (!sheet) return
+  sheet.priced = pricedRows(sheet.result)
+  sheet.include = true
+  const index = mappedSheet.value
+  drafts.value = sheets.value.flatMap((_, i) => i === index ? readDrafts(sheet.result, i) : drafts.value.filter(d => d.sheet === i))
 }
 
 function rowCurrency(row: Draft) { return row.currency || settings.value.originCurrency }
@@ -257,8 +293,16 @@ function money(value: number): string {
   return value.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-const selected = computed(() => drafts.value.filter(d => d.include && d.sku && d.name))
-const unusable = computed(() => drafts.value.filter(d => !d.sku || !d.name || d.unitCost <= 0).length)
+const selected = computed(() => activeDrafts.value.filter(d => d.include && d.sku && d.name))
+const maxRows = 2000
+// The same part number on two sheets is imported once, from the first of them.
+const repeated = computed(() => {
+  const seen = new Set<string>()
+  const twice = new Set<string>()
+  for (const { sku } of selected.value) { const key = sku.toUpperCase(); if (seen.has(key)) twice.add(sku); seen.add(key) }
+  return [...twice]
+})
+const unusable = computed(() => activeDrafts.value.filter(d => !d.sku || !d.name || d.unitCost <= 0).length)
 // ── Manufacturers and categories named in the file but not in the catalog ──
 const auth = useAuthStore()
 const canAddMasters = computed(() => auth.can('manufacturers:create') && auth.can('manufacturers:update'))
@@ -317,7 +361,7 @@ const importIssues = computed(() => selected.value.flatMap(row => {
   if (row.categoryName && !row.manufacturerName && !settings.value.manufacturerId) reasons.push('category needs a manufacturer')
   return reasons.length ? [`${row.sku}: ${reasons.join(', ')}`] : []
 }))
-const blocked = computed(() => importIssues.value.length > 0 || hasMissing.value || missing.value.ambiguous.length > 0)
+const blocked = computed(() => selected.value.length > maxRows || importIssues.value.length > 0 || hasMissing.value || missing.value.ambiguous.length > 0)
 
 // ── Import ───────────────────────────────────────────────────
 interface Outcome { sku: string; status: string; reason?: string; landedCostSAR?: number; sellingPrice?: number }
@@ -371,7 +415,9 @@ function reset() {
   error.value = ''
   fileName.value = ''
   pasteText.value = ''
-  parsed.value = null
+  sheets.value = []
+  mappedSheet.value = 0
+  shownRows.value = rowStep
   drafts.value = []
   readings.value = []
   activeReading.value = 0
@@ -430,7 +476,7 @@ function close() {
       <div class="imp-source">
         <FileText :size="15" />
         <span>{{ fileName }}</span>
-        <span class="imp-source-meta">{{ drafts.length }} rows read</span>
+        <span class="imp-source-meta">{{ activeDrafts.length }} rows<template v-if="multiSheet"> from {{ sheets.filter(s => s.include).length }} of {{ sheets.length }} sheets</template></span>
         <button type="button" class="btn btn-ghost btn-sm" @click="reset"><RotateCcw :size="13" /> Choose another file</button>
       </div>
 
@@ -450,8 +496,23 @@ function close() {
         </div>
       </div>
 
+      <fieldset v-if="multiSheet" class="imp-tables imp-sheets">
+        <legend class="imp-alt-label">Sheets in this file — ticked sheets are shown together below</legend>
+        <div class="imp-table-picker">
+          <label v-for="(sheet, index) in sheets" :key="index" class="imp-table-btn imp-sheet" :class="{ 'imp-table-btn--active': sheet.include }">
+            <input v-model="sheet.include" type="checkbox" :disabled="!sheet.result.rows.length" />
+            {{ sheet.name }} · {{ sheet.result.rows.length ? `${sheet.priced} of ${sheet.result.rows.length} priced` : 'no rows' }}
+          </label>
+        </div>
+      </fieldset>
+
       <details v-if="parsed">
         <summary>Check or change column mapping</summary>
+        <label v-if="multiSheet" class="imp-field imp-map-sheet">Sheet
+          <select v-model="mappedSheet" class="select form-select">
+            <option v-for="(sheet, index) in sheets" :key="index" :value="index" :disabled="!sheet.result.rows.length">{{ sheet.name }}</option>
+          </select>
+        </label>
         <div class="imp-grid">
           <label v-for="[field, label] in mappingFields" :key="field" class="imp-field">{{ label }} column
             <select v-model="parsed.mappedColumns[field]" class="select form-select">
@@ -461,7 +522,7 @@ function close() {
           </label>
         </div>
         <button type="button" class="btn btn-sm" @click="applyMapping">Apply mapping and reread rows</button>
-        <p class="imp-lead">Re-reading replaces edits in the review below.</p>
+        <p class="imp-lead">Re-reading replaces edits to {{ multiSheet ? "this sheet's rows" : 'the rows' }} in the review below.</p>
       </details>
 
       <p class="imp-lead">File defaults apply to blank row fields. Manufacturer and category names are matched to the catalog; new ones are listed below to add before importing. This imports catalog products and prices; inventory is added through receiving.</p>
@@ -479,7 +540,7 @@ function close() {
         <label class="imp-field">Manufacturer
           <select v-model="settings.manufacturerId" class="select form-select">
             <option value="">Not set</option>
-            <option v-for="m in manufacturers" :key="m.id" :value="m.id">{{ m.name }}</option>
+            <option v-for="m in manufacturers" :key="m.id" :value="m.id">{{ m.name }} ({{ m.code }})</option>
           </select>
         </label>
         <label class="imp-field">Category
@@ -515,7 +576,7 @@ function close() {
       </div>
 
       <p v-if="unusable" class="imp-note">
-        {{ unusable }} of {{ drafts.length }} rows have no part number, description or price and start unticked.
+        {{ unusable }} of {{ activeDrafts.length }} rows have no part number, description or price and start unticked.
         Fill them in below or leave them out.
       </p>
 
@@ -532,15 +593,18 @@ function close() {
         </template>
       </div>
 
+      <p v-if="selected.length > maxRows" class="imp-note" role="alert">{{ selected.length }} rows are ticked; at most {{ maxRows }} can be imported at a time. Untick some sheets and import them afterwards.</p>
+      <p v-if="repeated.length" class="imp-note">{{ repeated.length }} part number{{ repeated.length === 1 ? ' is' : 's are' }} listed more than once; only the first row of each is imported: {{ repeated.slice(0, 5).join(', ') }}{{ repeated.length > 5 ? '…' : '' }}</p>
       <p v-if="importIssues.length" class="imp-note" role="alert">{{ importIssues.slice(0, 5).join(' · ') }}</p>
       <datalist id="imp-manufacturers">
-        <option v-for="m in manufacturers" :key="m.id" :value="m.name" />
+        <option v-for="m in manufacturers" :key="m.id" :value="m.name">{{ m.code }}</option>
       </datalist>
       <div class="table-container imp-table">
         <table class="table">
           <thead>
             <tr>
               <th class="imp-tick"><span class="sr-only">Include</span></th>
+              <th v-if="multiSheet">Sheet</th>
               <th>Part number</th>
               <th>Description</th>
               <th>Vendor</th><th>Manufacturer</th><th>Category</th><th>Currency</th><th>Rate to SAR</th>
@@ -550,8 +614,9 @@ function close() {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(row, index) in drafts" :key="index" :class="{ 'imp-row--off': !row.include }">
+            <tr v-for="(row, index) in activeDrafts.slice(0, shownRows)" :key="index" :class="{ 'imp-row--off': !row.include }">
               <td><input v-model="row.include" type="checkbox" :aria-label="`Include ${row.sku || 'row ' + (index + 1)}`" /></td>
+              <td v-if="multiSheet" class="imp-sheet-name">{{ sheets[row.sheet]?.name }}</td>
               <td><input v-model.trim="row.sku" :aria-label="`Part number for row ${index + 1}`" class="input form-input imp-cell imp-cell--sku" maxlength="100" /></td>
               <td><input v-model.trim="row.name" :aria-label="`Description for ${row.sku}`" class="input form-input imp-cell" maxlength="255" /></td>
               <td><input v-model.trim="row.vendorName" :aria-label="`Vendor for ${row.sku}`" class="input form-input imp-cell" :placeholder="settings.vendorName || 'Required'" /></td>
@@ -566,6 +631,10 @@ function close() {
           </tbody>
         </table>
       </div>
+      <p v-if="activeDrafts.length > shownRows" class="imp-lead">
+        Showing {{ shownRows }} of {{ activeDrafts.length }} rows. Every ticked row is imported, including those not shown.
+        <button type="button" class="btn btn-ghost btn-sm" @click="shownRows += rowStep">Show more</button>
+      </p>
     </div>
 
     <!-- Step 3: result -->
@@ -598,6 +667,12 @@ function close() {
 </template>
 
 <style scoped>
+.imp-sheets { border: 0; margin: 0; padding: 0; min-width: 0; }
+.imp-sheets legend { padding: 0 0 var(--space-2); }
+.imp-sheet { display: inline-flex; align-items: center; gap: 6px; }
+.imp-sheet:has(input:disabled) { opacity: 0.6; cursor: default; }
+.imp-map-sheet { max-width: 260px; margin: var(--space-2) 0; }
+.imp-sheet-name { font-size: var(--text-xs); color: var(--color-neutral-600); white-space: nowrap; }
 .imp-tables { display: flex; flex-direction: column; gap: var(--space-2); }
 .imp-table-picker { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .imp-table-btn { font-size: var(--text-xs); padding: 4px var(--space-3); border: 1px solid var(--color-neutral-300); border-radius: var(--radius-full); background: var(--content-surface); color: var(--color-neutral-700); cursor: pointer; }

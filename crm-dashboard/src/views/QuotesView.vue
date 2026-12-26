@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useAuthStore } from '@/stores/auth'
 const auth = useAuthStore()
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import {
   Plus,
@@ -27,6 +27,7 @@ import {
   BookOpen,
   ChevronRight,
   Building2,
+  Columns3,
 } from 'lucide-vue-next'
 import type { Quote, QuoteStatus, QuoteLineItem, QuoteLineCategory, Opportunity, QuoteCurrency } from '@/types'
 import { useOpportunitiesStore } from '@/stores/opportunities'
@@ -37,6 +38,8 @@ import { useCustomersStore } from '@/stores/customers'
 import { quotesService, customersService, opportunitiesService, priceBooksService } from '@/services'
 import { allPages } from '@/services/collections'
 import { errorMessage } from '@/services/payload'
+import { useFieldVisibility } from '@/composables/useFieldVisibility'
+import { useRouteFilters } from '@/composables/useRouteFilters'
 import type { Activity } from '@/services/workflowDtos'
 
 const router = useRouter()
@@ -93,6 +96,25 @@ const searchQuery = ref('')
 const statusFilter = ref<QuoteStatus | ''>('')
 const dateFrom = ref('')
 const dateTo = ref('')
+useRouteFilters({ status: statusFilter, validFrom: dateFrom, validTo: dateTo })
+
+// ── Columns ──────────────────────────────────────────────────
+// The quote number always shows; every other column is the user's choice and
+// is remembered on this browser.
+const allColumns = {
+  version: 'Version', opportunity: 'Opportunity', customer: 'Customer', status: 'Status', items: 'Items',
+  subtotal: 'Subtotal', discount: 'Discount %', vat: 'VAT', total: 'Total', margin: 'Margin', validUntil: 'Valid until',
+}
+const columnChoices = computed(() => Object.entries(allColumns).filter(([key]) => key !== 'margin' || auth.can('quotes:view-margins')))
+const columns = useFieldVisibility('crm-quotes-list-columns', Object.fromEntries(Object.keys(allColumns).map(key => [key, true])))
+const shows = (key: keyof typeof allColumns) => !!columns.value[key] && (key !== 'margin' || auth.can('quotes:view-margins'))
+const hiddenCount = computed(() => columnChoices.value.filter(([key]) => !columns.value[key]).length)
+const columnsOpen = ref(false)
+const columnsMenu = ref<HTMLElement | null>(null)
+const closeColumns = (event: PointerEvent) => { if (!columnsMenu.value?.contains(event.target as Node)) columnsOpen.value = false }
+onMounted(() => document.addEventListener('pointerdown', closeColumns))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', closeColumns))
+function showAllColumns() { for (const key of Object.keys(allColumns)) columns.value[key] = true }
 
 const filteredQuotes = computed(() => {
   let list = quotes.value
@@ -108,10 +130,10 @@ const filteredQuotes = computed(() => {
     list = list.filter((qt) => qt.status === statusFilter.value)
   }
   if (dateFrom.value) {
-    list = list.filter((qt) => qt.validUntil >= dateFrom.value)
+    list = list.filter((qt) => qt.validUntil.slice(0, 10) >= dateFrom.value)
   }
   if (dateTo.value) {
-    list = list.filter((qt) => qt.validUntil <= dateTo.value)
+    list = list.filter((qt) => qt.validUntil.slice(0, 10) <= dateTo.value)
   }
   return list
 })
@@ -202,7 +224,8 @@ const customerPriceBooks = computed(() => {
   const general = pbStore.priceBooks.filter(
     pb => pb.isActive && !pb.customerId,
   )
-  return [...customerSpecific, ...general]
+  // A list fixed for another project cannot be used here.
+  return [...customerSpecific, ...general].filter(pb => !pb.opportunityId || pb.opportunityId === newQuoteForm.value.opportunityId)
 })
 
 function resetNewQuoteForm() {
@@ -252,7 +275,13 @@ function chooseOpportunity(opp: Opportunity) {
 function selectOpportunity(oppId: string, oppTitle: string) {
   newQuoteForm.value.opportunityId = oppId
   newQuoteForm.value.opportunityTitle = oppTitle
-  newQuoteStep.value = 'pricebook'
+  newQuoteForm.value.priceBookId = ''
+  newQuoteForm.value.priceBookName = ''
+  // A project with its own fixed list starts on it; the step can still be reopened.
+  const today = new Date().toISOString().slice(0, 10)
+  const fixed = customerPriceBooks.value.find(pb => pb.opportunityId === oppId && (!pb.validFrom || pb.validFrom.slice(0, 10) <= today) && (!pb.validTo || pb.validTo.slice(0, 10) >= today))
+  if (fixed) selectPriceBook(fixed.id, fixed.name)
+  else newQuoteStep.value = 'pricebook'
 }
 
 function selectPriceBook(pbId: string, pbName: string) {
@@ -310,6 +339,12 @@ function oppTitle(q: Quote): string {
 function openBuilder(quoteId: string) {
   router.push(`/quotes/${quoteId}/builder`)
 }
+// Only a draft is edited directly. A later status is changed by starting a new
+// version, which the builder offers as soon as it opens.
+const canRevise = (q: Quote) => ['approved', 'sent', 'accepted', 'declined', 'expired'].includes(q.status) && q.isCurrent && auth.can('quotes:revise')
+const canEdit = (q: Quote) => !isLocked(q) || canRevise(q)
+const editTitle = (q: Quote) => !isLocked(q) ? 'Edit' : canRevise(q) ? 'Edit as a new version' : q.status === 'pending-approval' ? 'Waiting for approval; return it to draft to edit' : 'This quote is locked'
+function editQuote(q: Quote) { router.push({ path: `/quotes/${q.id}/builder`, query: canRevise(q) ? { revise: '1' } : {} }) }
 
 onMounted(async () => {
   try {
@@ -450,6 +485,16 @@ function formatTimestamp(ts: string): string {
           class="form-input toolbar-date"
           title="Valid to"
         />
+        <div ref="columnsMenu" class="columns-menu" @keydown.escape="columnsOpen = false">
+          <button type="button" class="btn btn-secondary" :aria-expanded="columnsOpen" aria-controls="quote-columns" @click="columnsOpen = !columnsOpen">
+            <Columns3 :size="16" /> Columns<span v-if="hiddenCount" class="columns-hidden">{{ hiddenCount }} hidden</span>
+          </button>
+          <fieldset v-if="columnsOpen" id="quote-columns" class="columns-panel">
+            <legend class="sr-only">Columns to display</legend>
+            <label v-for="[key, label] in columnChoices" :key="key" class="columns-choice"><input v-model="columns[key]" type="checkbox" /> {{ label }}</label>
+            <button type="button" class="btn btn-ghost btn-sm" :disabled="!hiddenCount" @click="showAllColumns">Show all</button>
+          </fieldset>
+        </div>
       </div>
     </div>
 
@@ -459,49 +504,50 @@ function formatTimestamp(ts: string): string {
         <thead>
           <tr>
             <th>Quote #</th>
-            <th>Ver.</th>
-            <th>Opportunity</th>
-            <th>Customer</th>
-            <th>Status</th>
-            <th class="text-center">Items</th>
-            <th class="text-right">Subtotal</th>
-            <th class="text-right">Disc %</th>
-            <th class="text-right">VAT</th>
-            <th class="text-right">Total</th>
-            <th class="text-right">Margin</th>
-            <th>Valid Until</th>
+            <th v-if="shows('version')">Ver.</th>
+            <th v-if="shows('opportunity')">Opportunity</th>
+            <th v-if="shows('customer')">Customer</th>
+            <th v-if="shows('status')">Status</th>
+            <th v-if="shows('items')" class="text-center">Items</th>
+            <th v-if="shows('subtotal')" class="text-right">Subtotal</th>
+            <th v-if="shows('discount')" class="text-right">Disc %</th>
+            <th v-if="shows('vat')" class="text-right">VAT</th>
+            <th v-if="shows('total')" class="text-right">Total</th>
+            <th v-if="shows('margin')" class="text-right">Margin</th>
+            <th v-if="shows('validUntil')">Valid Until</th>
             <th></th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="q in filteredQuotes" :key="q.id">
-            <td class="text-mono font-bold">{{ q.quoteNumber }}</td>
-            <td>v{{ q.version }}</td>
-            <td>{{ oppTitle(q) }}</td>
-            <td class="font-medium text-dark">{{ q.customerName }}</td>
-            <td>
+            <td class="text-mono font-bold whitespace-nowrap">{{ q.quoteNumber }}</td>
+            <td v-if="shows('version')">v{{ q.version }}</td>
+            <td v-if="shows('opportunity')">{{ oppTitle(q) }}</td>
+            <td v-if="shows('customer')" class="font-medium text-dark">{{ q.customerName }}</td>
+            <td v-if="shows('status')">
               <span :class="['badge badge-dot', statusConfig[q.status].badge]">
                 {{ statusConfig[q.status].label }}
               </span>
+              <div v-if="q.acceptedVersion" class="accepted-hint">v{{ q.acceptedVersion }} accepted</div>
             </td>
-            <td class="text-center">{{ q.lineItems.length }}</td>
-            <td class="text-right whitespace-nowrap">SAR {{ formatSAR(q.subtotal) }}</td>
-            <td class="text-right">{{ q.discountPercent.toFixed(1) }}%</td>
-            <td class="text-right whitespace-nowrap">SAR {{ formatSAR(q.vatAmount) }}</td>
-            <td class="text-right whitespace-nowrap font-bold">SAR {{ formatSAR(q.total) }}</td>
-            <td class="text-right">
+            <td v-if="shows('items')" class="text-center">{{ q.lineItems.length }}</td>
+            <td v-if="shows('subtotal')" class="text-right whitespace-nowrap">SAR {{ formatSAR(q.subtotal) }}</td>
+            <td v-if="shows('discount')" class="text-right">{{ q.discountPercent.toFixed(1) }}%</td>
+            <td v-if="shows('vat')" class="text-right whitespace-nowrap">SAR {{ formatSAR(q.vatAmount) }}</td>
+            <td v-if="shows('total')" class="text-right whitespace-nowrap font-bold">SAR {{ formatSAR(q.total) }}</td>
+            <td v-if="shows('margin')" class="text-right">
               <span :class="['font-semibold', marginClass(q.marginPercent)]">
-                {{ auth.can('quotes:view-margins') ? (q.marginPercent ?? 0).toFixed(1) + '%' : 'Restricted' }}
+                {{ (q.marginPercent ?? 0).toFixed(1) }}%
               </span>
             </td>
-            <td class="text-muted whitespace-nowrap">{{ formatDate(q.validUntil) }}</td>
+            <td v-if="shows('validUntil')" class="text-muted whitespace-nowrap">{{ formatDate(q.validUntil) }}</td>
             <td>
               <div class="table-actions">
                 <Lock v-if="isLocked(q)" :size="13" class="lock-indicator" title="Document locked" />
                 <button class="btn btn-ghost btn-icon btn-sm" title="View" @click="openViewModal(q)">
                   <Eye :size="14" />
                 </button>
-                <button class="btn btn-ghost btn-icon btn-sm" v-if="auth.can('quotes:update')" title="Edit" @click="openBuilder(q.id)" :disabled="isLocked(q)">
+                <button class="btn btn-ghost btn-icon btn-sm" v-if="auth.can('quotes:update') || canRevise(q)" :title="editTitle(q)" :aria-label="`${editTitle(q)}: ${q.quoteNumber}`" @click="editQuote(q)" :disabled="!canEdit(q)">
                   <Pencil :size="14" />
                 </button>
                 <button class="btn btn-ghost btn-icon btn-sm" title="Open Builder" @click="openBuilder(q.id)">
@@ -820,7 +866,7 @@ function formatTimestamp(ts: string): string {
                       {{ pb.type.replace('-', ' ') }}{{ pb.customerName ? ` · ${pb.customerName}` : '' }} · {{ pb.entries.length }} items · Valid {{ pb.validFrom }} to {{ pb.validTo }}
                     </span>
                   </div>
-                  <span v-if="pb.customerId" class="nq-pb-badge">Customer-specific</span>
+                  <span v-if="pb.customerId" class="nq-pb-badge">{{ pb.opportunityId ? 'Fixed for this project' : 'Customer-specific' }}</span>
                   <ChevronRight :size="16" class="nq-list-chevron" />
                 </button>
               </div>
@@ -884,6 +930,13 @@ function formatTimestamp(ts: string): string {
 </template>
 
 <style scoped>
+.columns-menu { position: relative; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.columns-hidden { margin-left: 6px; font-size: var(--text-xs); color: var(--color-neutral-500); }
+.columns-panel { position: absolute; top: calc(100% + 4px); right: 0; z-index: 30; min-width: 190px; margin: 0; padding: var(--space-2); display: flex; flex-direction: column; background: var(--content-surface); border: 1px solid var(--color-neutral-200); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); }
+.columns-choice { display: flex; align-items: center; gap: var(--space-2); padding: 6px var(--space-2); border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--color-neutral-800); cursor: pointer; }
+.columns-choice:hover { background: var(--color-neutral-100); }
+.accepted-hint { margin-top: 2px; font-size: var(--text-xs); color: var(--color-neutral-500); white-space: nowrap; }
 .quotes-page {
   padding: var(--space-6);
 }

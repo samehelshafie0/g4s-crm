@@ -45,14 +45,21 @@ func (o Opportunity) MarshalJSON() ([]byte, error) {
 	type plain Opportunity
 	ids := []string{}
 	// The opportunity's one quote, as its current version; versions are history.
-	var current map[string]any
+	// The accepted version is the sale. It differs from the current one while a
+	// revision of an accepted quote is still being agreed.
+	var current, accepted map[string]any
+	acceptedVersion := 0
 	for _, quote := range o.Quotes {
 		ids = append(ids, quote.ID.String())
+		summary := map[string]any{"id": quote.ID, "teamId": quote.TeamID, "quoteNumber": quote.QuoteNumber, "version": quote.Version, "status": quote.Status, "total": quote.Total, "currency": quote.Currency, "fxRate": quote.FXRate}
 		if quote.IsCurrent && current == nil {
-			current = map[string]any{"id": quote.ID, "teamId": quote.TeamID, "quoteNumber": quote.QuoteNumber, "version": quote.Version, "status": quote.Status, "total": quote.Total, "currency": quote.Currency, "fxRate": quote.FXRate}
+			current = summary
+		}
+		if quote.Status == QuoteStatusAccepted && quote.Version > acceptedVersion {
+			accepted, acceptedVersion = summary, quote.Version
 		}
 	}
-	return withFields(plain(o), map[string]any{"customerName": customerName(o.Customer), "salesExecutiveName": userName(o.SalesExecutive), "preSalesName": userName(o.PreSales), "projectManagerName": userName(o.ProjectManager), "serviceTypes": rows(o.ServiceTypes), "sites": rows(o.Sites), "quoteIds": ids, "currentQuote": current})
+	return withFields(plain(o), map[string]any{"customerName": customerName(o.Customer), "salesExecutiveName": userName(o.SalesExecutive), "preSalesName": userName(o.PreSales), "projectManagerName": userName(o.ProjectManager), "serviceTypes": rows(o.ServiceTypes), "sites": rows(o.Sites), "quoteIds": ids, "currentQuote": current, "acceptedQuote": accepted})
 }
 func (p Product) MarshalJSON() ([]byte, error) {
 	type plain Product
@@ -87,7 +94,14 @@ func (t Team) MarshalJSON() ([]byte, error) {
 }
 func (p PriceBook) MarshalJSON() ([]byte, error) {
 	type plain PriceBook
-	return withFields(plain(p), map[string]any{"customerName": customerName(p.Customer), "entries": rows(p.Entries)})
+	number, title := "", ""
+	if p.Opportunity != nil {
+		number, title = p.Opportunity.OpportunityNumber, p.Opportunity.Title
+	}
+	return withFields(plain(p), map[string]any{"customerName": customerName(p.Customer), "entries": rows(p.Entries), "kits": rows(p.Kits), "opportunityNumber": number, "opportunityTitle": title})
+}
+func (i PriceBookKitItem) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]any{"kind": i.Kind, "itemId": i.ItemID(), "quantity": i.Quantity})
 }
 func (e PriceBookEntry) MarshalJSON() ([]byte, error) {
 	type entry PriceBookEntry

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import * as XLSX from 'xlsx'
-import { parseFile, parseExcelFile, parseCSVText, getMappedValue, getMappedNumber } from '../src/utils/fileParser.ts'
+import { parseFile, parseExcelFile, parseWorkbook, parseCSVText, getMappedValue, getMappedNumber } from '../src/utils/fileParser.ts'
 
 test('generated import template imports only Products and preserves identifiers and mixed row metadata', async () => {
  // Produced by GET /products/import-template; refresh it if the template layout changes.
@@ -90,4 +90,25 @@ test('the payable price wins over the list price when a sheet has both', async (
  const { headers, rows, mappedColumns } = parsed.result
  assert.equal(getMappedNumber(rows[0], 'unitCost', headers, mappedColumns), 5.6)
  assert.equal(getMappedNumber(rows[0], 'qty', headers, mappedColumns), 500)
+})
+
+test('every visible sheet of a price list is read with its own columns', async () => {
+ const workbook = XLSX.utils.book_new()
+ const add = (name, cells) => XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(cells), name)
+ add('Cover', [['Price list 2026']])
+ add('Cameras', [['Part Number', 'Description', 'Unit Price'], ['CAM-1', 'Dome camera', 100], ['CAM-2', 'Bullet camera', 120]])
+ add('Recorders', [['Recorder price list', '', ''], ['Description', 'Price', 'Part No.'], ['16-channel recorder', 900, 'NVR-16']])
+ add('Internal', [['Part Number', 'Description', 'Unit Price'], ['SECRET', 'Not for customers', 1]])
+ workbook.Workbook = { Sheets: workbook.SheetNames.map(name => ({ name, Hidden: name === 'Internal' ? 1 : 0 })) }
+ const sheets = await parseWorkbook(new File([XLSX.write(workbook, { type: 'array', bookType: 'xlsx' })], 'list.xlsx'))
+ assert.deepEqual(sheets.map(s => s.name), ['Cover', 'Cameras', 'Recorders'], 'hidden sheets stay out')
+ const read = name => { const { result } = sheets.find(s => s.name === name); return result.rows.map(r => [getMappedValue(r, 'sku', result.headers, result.mappedColumns), getMappedNumber(r, 'unitCost', result.headers, result.mappedColumns)]) }
+ assert.deepEqual(read('Cover'), [])
+ assert.deepEqual(read('Cameras'), [['CAM-1', 100], ['CAM-2', 120]])
+ assert.deepEqual(read('Recorders'), [['NVR-16', 900]])
+})
+
+test('our own template is still read from its Products sheet only', async () => {
+ const bytes = await readFile(new URL('./fixtures/product-import-template.xlsx', import.meta.url))
+ assert.deepEqual((await parseWorkbook(new File([bytes], 'template.xlsx'))).map(s => s.name), ['Products'])
 })

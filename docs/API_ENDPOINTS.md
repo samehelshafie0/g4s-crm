@@ -1,6 +1,6 @@
 # Backend endpoint inventory
 
-Updated 2026-10-15 from `crm-api/internal/router/router.go`. 188 registered routes. This is a route inventory, not a claim that every role or edge case is tested. See [API coverage](API_COVERAGE.md) for behavior and remaining gaps. Password email recovery routes return 501 until configured.
+Updated 2026-12-26 from `crm-api/internal/router/router.go`. 189 registered routes. This is a route inventory, not a claim that every role or edge case is tested. See [API coverage](API_COVERAGE.md) for behavior and remaining gaps. Password email recovery routes return 501 until configured.
 
 | Method | Path | Permission |
 |---|---|---|
@@ -39,6 +39,7 @@ Updated 2026-10-15 from `crm-api/internal/router/router.go`. 188 registered rout
 | PATCH | `/api/v1/customers/:id/sites/:siteId` | `customers:update` |
 | GET | `/api/v1/customers/lookup` | `customers:read` |
 | GET | `/api/v1/delivery` | `projects:read` |
+| GET | `/api/v1/notifications` | `Authenticated` (each alert needs the permission to act on it) |
 | GET | `/api/v1/dashboard/alerts` | `dashboard:read` AND `quotes:read` |
 | GET | `/api/v1/dashboard/expiring-quotes` | `dashboard:read` AND `quotes:read` |
 | GET | `/api/v1/dashboard/kpis` | `dashboard:read` AND `quotes:read` |
@@ -101,7 +102,7 @@ Updated 2026-10-15 from `crm-api/internal/router/router.go`. 188 registered rout
 | PATCH | `/api/v1/price-books/:id` | `price-books:update` |
 | GET | `/api/v1/price-books/:id/entries` | `price-books:read` |
 | POST | `/api/v1/price-books/:id/entries` | `price-books:update` |
-| PUT | `/api/v1/price-books/:id/entries` | `price-books:update` |
+| PUT | `/api/v1/price-books/:id/entries` | `price-books:update` (also saves the book's `kits`) |
 | DELETE | `/api/v1/price-books/:id/entries/:entryId` | `price-books:update` |
 | PATCH | `/api/v1/price-books/:id/entries/:entryId` | `price-books:update` |
 | GET | `/api/v1/procurement/goods-receipts` | `procurement:read` |

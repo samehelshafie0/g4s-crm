@@ -3,6 +3,7 @@ import AppDialog from '@/components/shared/AppDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 const auth = useAuthStore()
 import { ref, computed, onMounted } from 'vue'
+import { useRouteFilters } from '@/composables/useRouteFilters'
 import {
   Search, Package, Boxes, Lock, DollarSign, AlertTriangle, Eye,
   TrendingUp, TrendingDown, History, X, Truck, FileText, Building2,
@@ -130,7 +131,10 @@ const aggregatedProducts = computed<AggregatedProduct[]>(() => {
 const searchQuery = ref('')
 const activeWarehouse = ref<'all' | WarehouseLocation>('all')
 const categoryFilter = ref('')
-const stockStatusFilter = ref<'' | 'in-stock' | 'low-stock' | 'out-of-stock'>('')
+const stockStatusFilter = ref<'' | 'in-stock' | 'low-stock' | 'out-of-stock' | 'reorder'>('')
+useRouteFilters({ stock: stockStatusFilter })
+// Low in any one warehouse, even when another still has plenty.
+const needsReorder = (p: AggregatedProduct) => p.warehouseStock.some(w => w.reorderLevel != null && w.availableQty <= w.reorderLevel)
 
 const allCategories = computed(() => [...new Set(aggregatedProducts.value.map(p => p.category))].sort())
 
@@ -147,7 +151,9 @@ const filteredProducts = computed(() => {
   if (categoryFilter.value) {
     list = list.filter(p => p.category === categoryFilter.value)
   }
-  if (stockStatusFilter.value) {
+  if (stockStatusFilter.value === 'reorder') {
+    list = list.filter(needsReorder)
+  } else if (stockStatusFilter.value) {
     list = list.filter(p => p.stockStatus === stockStatusFilter.value)
   }
   if (activeWarehouse.value !== 'all') {
@@ -833,6 +839,7 @@ function delayHideMoveDropdown() { window.setTimeout(() => { showMoveItemDropdow
             <option value="in-stock">In Stock</option>
             <option value="low-stock">Low Stock</option>
             <option value="out-of-stock">Out of Stock</option>
+            <option value="reorder">At or below reorder level</option>
           </select>
         </div>
       </div>

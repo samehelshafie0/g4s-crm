@@ -34,14 +34,16 @@ func (h *ProcurementHandler) JobDemands(c *gin.Context) {
 	// This DTO contains operational quantities, never commercial quote pricing.
 	c.Set("operationalQuoteResponse", true)
 	params := pagination.GetParams(c, "quote_number")
-	query := h.db.Model(&models.Quote{}).Where("status = ? AND is_current", models.QuoteStatusAccepted)
+	// The version in force, not the current one: a job keeps its demand while a
+	// revision of its accepted quote is still being agreed.
+	query := h.db.Model(&models.Quote{}).Where(isSale)
 	if id := c.Param("id"); id != "" {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
 			response.NotFound(c, "Accepted job not found")
 			return
 		}
-		query = query.Where("id = ?", parsed)
+		query = query.Where("quotes.id = ?", parsed)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -63,7 +65,7 @@ func (h *ProcurementHandler) JobDemands(c *gin.Context) {
 			job.OpportunityTitle = q.Opportunity.Title
 		}
 		for _, line := range q.LineItems {
-			if line.ProductID == nil || line.Category != models.QuoteLineMaterials || (line.RowType != "" && line.RowType != "item") || (line.IsOptional && !line.IsSelected) || (line.FulfilmentSource != nil && *line.FulfilmentSource == "service") {
+			if line.Category != models.QuoteLineMaterials || !takesGoods(line) {
 				continue
 			}
 			remaining, err := lineRemaining(h.db, line, uuid.Nil)

@@ -31,7 +31,8 @@ export const contractsService = {
 
 // ─── Price Books ────────────────────────────────────────────
 export const priceBooksService = {
-  replaceEntries: (id: string, entries: import('@/types').PriceBookEntry[]) => http.put<ApiResponse<PriceBook>>(`/price-books/${id}/entries`, { entries: entries.map(entry => ({ kind:entry.kind ?? 'product', productId:(!entry.kind || entry.kind === 'product') ? entry.productId : undefined, serviceId:entry.kind === 'service' ? entry.productId : undefined, recurringServiceId:entry.kind === 'recurring' ? entry.productId : undefined, customPrice:entry.customPrice })) }).then(r => r.data),
+  // Kits left out are kept as they are on the server.
+  replaceEntries: (id: string, entries: import('@/types').PriceBookEntry[], kits?: import('@/types').PriceBookKit[]) => http.put<ApiResponse<PriceBook>>(`/price-books/${id}/entries`, { kits: kits?.map(kit => ({ name: kit.name, items: kit.items.map(({ kind, itemId, quantity }) => ({ kind, itemId, quantity })) })), entries: entries.map(entry => ({ kind:entry.kind ?? 'product', productId:(!entry.kind || entry.kind === 'product') ? entry.productId : undefined, serviceId:entry.kind === 'service' ? entry.productId : undefined, recurringServiceId:entry.kind === 'recurring' ? entry.productId : undefined, customPrice:entry.customPrice })) }).then(r => r.data),
   entries: (id: string) => http.get<ApiResponse<import('@/types').PriceBookEntry[]>>(`/price-books/${id}/entries`).then(r => r.data),
   saveEntry: (id: string, data: { productId: string; customPrice: number }, entryId?: string) => http.request({ method: entryId ? 'PATCH' : 'POST', url: `/price-books/${id}/entries${entryId ? '/' + entryId : ''}`, data }).then(r => r.data),
   deleteEntry: (id: string, entryId: string) => http.delete(`/price-books/${id}/entries/${entryId}`),
@@ -40,9 +41,9 @@ export const priceBooksService = {
   get: (id: string) =>
     http.get<ApiResponse<PriceBook>>(`/price-books/${id}`).then((r) => r.data),
   create: (data: Partial<PriceBook>) =>
-    http.post<ApiResponse<PriceBook>>('/price-books', editable(data, ['name', 'type', 'description', 'customerId', 'contractId', 'validFrom', 'validTo', 'isActive'])).then((r) => r.data),
+    http.post<ApiResponse<PriceBook>>('/price-books', editable(data, ['name', 'type', 'description', 'customerId', 'contractId', 'opportunityId', 'validFrom', 'validTo', 'isActive'])).then((r) => r.data),
   update: (id: string, data: Partial<PriceBook>) =>
-    http.patch<ApiResponse<PriceBook>>(`/price-books/${id}`, editable(data, ['name', 'type', 'description', 'customerId', 'contractId', 'validFrom', 'validTo', 'isActive'])).then((r) => r.data),
+    http.patch<ApiResponse<PriceBook>>(`/price-books/${id}`, editable(data, ['name', 'type', 'description', 'customerId', 'contractId', 'opportunityId', 'validFrom', 'validTo', 'isActive'])).then((r) => r.data),
   delete: (id: string) =>
     http.delete<ApiResponse<null>>(`/price-books/${id}`).then((r) => r.data),
 }
@@ -195,6 +196,7 @@ export const dashboardService = {
     http.get<ApiResponse<unknown[]>>('/dashboard/top-customers').then((r) => r.data),
   alerts: () =>
     http.get<ApiResponse<unknown[]>>('/dashboard/alerts').then((r) => r.data),
+  notifications: () => http.get<ApiResponse<import('./notifications').NotificationItem[]>>('/notifications').then((r) => r.data),
 }
 
 // ─── Users ──────────────────────────────────────────────────

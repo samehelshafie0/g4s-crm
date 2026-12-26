@@ -14,6 +14,7 @@ import {
 import { useTheme } from '@/composables/useTheme'
 import { useAuthStore } from '@/stores/auth'
 import GlobalSearch from '@/components/GlobalSearch.vue'
+import NotificationBell from '@/components/NotificationBell.vue'
 
 defineProps<{
   title: string
@@ -53,6 +54,7 @@ async function handleLogout() {
     </div>
 
     <div class="header-right">
+      <NotificationBell />
       <button class="btn btn-ghost btn-icon theme-toggle" :title="'Theme: ' + mode" @click="cycleMode">
         <Sun v-if="mode === 'light'" :size="20" />
         <Moon v-else-if="mode === 'dark'" :size="20" />

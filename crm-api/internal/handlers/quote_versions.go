@@ -85,11 +85,13 @@ func (h *QuoteHandler) Versions(c *gin.Context) {
 }
 
 // revisable is where a version can be revised from. A draft is simply edited;
-// a version awaiting approval is rejected back to draft first; an accepted
-// version is the deal and is not reopened.
+// a version awaiting approval is rejected back to draft first. An accepted
+// version is never reopened: revising it starts a new draft, and the accepted
+// one stays the sale until that draft is accepted in turn.
 var revisable = map[models.QuoteStatus]bool{
 	models.QuoteStatusApproved: true, models.QuoteStatusSent: true,
 	models.QuoteStatusDeclined: true, models.QuoteStatusExpired: true,
+	models.QuoteStatusAccepted: true,
 }
 
 // Revise creates the next version of a quote. The number stays; the version
@@ -133,6 +135,7 @@ func (h *QuoteHandler) Revise(c *gin.Context) {
 		result.LockVersion = 1
 		result.Status = models.QuoteStatusDraft
 		result.ApprovedByID, result.ApprovedAt, result.ApprovedBy = nil, nil, nil
+		result.AcceptedAt, result.AcceptedAtEstimated = nil, false
 		result.Customer, result.Opportunity, result.CreatedBy = nil, nil, nil
 		result.CreatedByID = &userID
 		appendices, lines := result.Appendices, result.LineItems
@@ -154,6 +157,8 @@ func (h *QuoteHandler) Revise(c *gin.Context) {
 		}
 		for _, line := range lines {
 			selected, printable := line.IsSelected, line.IsPrintable
+			origin := lineOrigin(line)
+			line.OriginLineID = &origin
 			line.Base = models.Base{}
 			line.QuoteID = result.ID
 			line.Product = nil
@@ -173,7 +178,7 @@ func (h *QuoteHandler) Revise(c *gin.Context) {
 		return
 	}
 	if errors.Is(err, errQuoteState) {
-		response.UnprocessableEntity(c, "Revise an approved, sent, declined or expired version; edit a draft directly, and reject a pending one first")
+		response.UnprocessableEntity(c, "Edit a draft directly, and reject a version awaiting approval before revising it")
 		return
 	}
 	if err != nil {
@@ -213,18 +218,24 @@ func (h *QuoteHandler) ChangeCurrency(c *gin.Context) {
 			// Same currency: re-pin today's rate without touching prices.
 			factor = 1
 		}
+		previous := quote.Currency
+		quote.Currency = req.Currency
+		quote.FXRate = rate
 		for i := range quote.LineItems {
 			line := &quote.LineItems[i]
 			line.UnitCost = models.RoundMoney(line.UnitCost * factor)
 			line.UnitPrice = models.RoundMoney(line.UnitPrice * factor)
 			line.Calculate()
-			if err := tx.Model(line).Updates(map[string]any{"unit_cost": line.UnitCost, "unit_price": line.UnitPrice, "line_total": line.LineTotal, "margin_percent": line.MarginPercent}).Error; err != nil {
+		}
+		if err := applyFixedPrices(tx, &quote, quote.LineItems); err != nil {
+			return err
+		}
+		for i := range quote.LineItems {
+			line := &quote.LineItems[i]
+			if err := tx.Model(line).Updates(map[string]any{"unit_cost": line.UnitCost, "unit_price": line.UnitPrice, "discount_percent": line.DiscountPercent, "line_total": line.LineTotal, "margin_percent": line.MarginPercent}).Error; err != nil {
 				return err
 			}
 		}
-		previous := quote.Currency
-		quote.Currency = req.Currency
-		quote.FXRate = rate
 		quote.LockVersion++
 		quote.Recalculate()
 		if err := tx.Omit(clause.Associations).Save(&quote).Error; err != nil {

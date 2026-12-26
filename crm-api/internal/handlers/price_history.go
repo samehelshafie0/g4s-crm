@@ -35,7 +35,8 @@ func recordSupplierPrices(tx *gorm.DB, sq *models.SupplierQuote) error {
 }
 
 // Accepted quotations are immutable, so their original lines are the sale-price
-// record. Optional unselected items and all unaccepted revisions are excluded.
+// record. Optional unselected items, unaccepted revisions and accepted versions
+// that a later accepted version replaced are excluded.
 func (h *ProductHandler) SalesHistory(c *gin.Context) {
 	customerID, err := uuid.Parse(c.Query("customerId"))
 	if err != nil {
@@ -60,7 +61,7 @@ func (h *ProductHandler) SalesHistory(c *gin.Context) {
 	sendSalePrices(c, q)
 }
 func acceptedPriceQuery(db *gorm.DB, c *gin.Context) *gorm.DB {
-	return quoteScope(db, c).Table("quote_line_items AS line").Joins("JOIN quotes ON quotes.id = line.quote_id AND quotes.deleted_at IS NULL").Joins("JOIN customers ON customers.id = quotes.customer_id AND customers.deleted_at IS NULL").Where("quotes.status = 'accepted' AND line.deleted_at IS NULL AND line.row_type = 'item' AND (NOT line.is_optional OR line.is_selected)")
+	return quoteScope(db, c).Table("quote_line_items AS line").Joins("JOIN quotes ON quotes.id = line.quote_id AND quotes.deleted_at IS NULL").Joins("JOIN customers ON customers.id = quotes.customer_id AND customers.deleted_at IS NULL").Where(isSale).Where("line.deleted_at IS NULL AND line.row_type = 'item' AND (NOT line.is_optional OR line.is_selected)")
 }
 func sendSalePrices(c *gin.Context, q *gorm.DB) {
 	params := pagination.GetParams(c)

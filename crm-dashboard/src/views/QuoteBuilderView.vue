@@ -12,9 +12,10 @@ import {
   Plus, GripVertical, Package, Users, Wrench, ChevronDown, ChevronRight, Calendar,
   Building2, AlertCircle, CircleDot, ArrowLeft, RefreshCw, Eye, EyeOff,
   MessageSquare, Minus, Hash, Zap, FileText, Settings, Copy, MapPin, Clipboard,
-  ShoppingCart, Truck, AlertTriangle, PackageCheck, History, DollarSign, Check,
+  ShoppingCart, Truck, AlertTriangle, PackageCheck, History, DollarSign, Check, Lock, Boxes,
+  PanelRightClose, PanelRightOpen, ChevronsDownUp, ChevronsUpDown,
 } from 'lucide-vue-next'
-import type { QuoteLineCategory, QuoteStatus, Currency, CustomerSite, FulfilmentSource, PriceBook } from '@/types'
+import type { QuoteLineCategory, QuoteStatus, Currency, CustomerSite, FulfilmentSource, PriceBook, PriceBookKit } from '@/types'
 import { useProcurementStore } from '@/stores/procurement'
 
 import { quotesService, http, opportunitiesService } from '@/services'
@@ -25,10 +26,12 @@ import { priceBooksService } from '@/services'
 import { errorMessage } from '@/services/payload'
 import { useAuthStore } from '@/stores/auth'
 
-import { priceForMargin, inPriceBook, priceFromSale } from '@/services/quotePricing'
+import { priceForMargin, inPriceBook, priceFromSale, kitLines, kitPrice, quoteTotals } from '@/services/quotePricing'
 import type { Team } from '@/types'
 import { useFieldVisibility } from '@/composables/useFieldVisibility'
 const visibleColumns = useFieldVisibility('crm-quote-columns', { cost: true, margin: true, discount: true, multiplier: true })
+// Which side panels take room from the items table; remembered per browser.
+const panels = useFieldVisibility('crm-quote-panels', { details: true, summary: true })
 const teams = ref<Pick<Team, 'id' | 'name' | 'leaderId' | 'isActive'>[]>([])
 const teamId = ref('')
 const auth = useAuthStore()
@@ -140,12 +143,18 @@ function toQuoteCurrency(sar: number): number {
 // ── Price book ───────────────────────────────────────────────
 const priceBookId = ref('')
 const bookItems = ref(new Set<string>())
+const currentBook = ref<PriceBook | null>(null)
+// A list fixed for one project: its prices are not changed inside the quote.
+// The API applies the same prices on save, so this only keeps the screen honest.
+const fixedBook = computed(() => !!currentBook.value?.opportunityId)
+const isFixed = (row: QuoteRow) => fixedBook.value && row.rowType === 'item' && !!row.productId && bookItems.value.has(`${row.source}:${row.productId}`)
 const allowedItem = (kind: string, id: string) => inPriceBook(priceBookId.value, bookItems.value, kind, id)
 const priceBooks = ref<PriceBook[]>([])
 const today = new Date().toISOString().slice(0, 10)
 // Books the API accepts for this quote: active, in date, general or this customer's.
 const bookOptions = computed(() => priceBooks.value.filter(b =>
   b.id === priceBookId.value || (b.isActive && (!b.customerId || b.customerId === customerId.value)
+    && (!b.opportunityId || b.opportunityId === loadedQuote.value?.projectId)
     && (!b.validFrom || b.validFrom.slice(0, 10) <= today) && (!b.validTo || b.validTo.slice(0, 10) >= today))))
 const priceBookName = computed(() => priceBooks.value.find(b => b.id === priceBookId.value)?.name ?? '')
 
@@ -158,6 +167,7 @@ function catalogPrice(kind: string, id?: string): number | undefined {
 }
 async function applyBookPrices(id: string) {
   const book = id ? (await priceBooksService.get(id)).data : null
+  currentBook.value = book
   bookItems.value = new Set((book?.entries ?? []).map(e => `${e.kind ?? 'product'}:${e.productId}`))
   for (const p of productCatalog) p.unitPrice = standardPrices.get(`product:${p.id}`) ?? p.unitPrice
   for (const p of serviceCatalog) p.unitPrice = standardPrices.get(`service:${p.id}`) ?? p.unitPrice
@@ -170,12 +180,25 @@ async function applyBookPrices(id: string) {
     if (kind === 'recurring') { const p = recurringCatalog.find(x => x.id === entry.productId); if (p) p.monthlyPrice = entry.customPrice }
   }
 }
+function applyFixedPrices() {
+  for (const row of rows.value) {
+    const price = isFixed(row) ? catalogPrice(row.source, row.productId) : undefined
+    if (price === undefined) continue
+    row.unitPrice = toQuoteCurrency(price); row.discountPercent = 0
+    recalcRow(row)
+  }
+}
 async function changePriceBook(id: string) {
   if (locked.value) return
   try {
     await applyBookPrices(id)
     priceBookId.value = id
   } catch (e) { window.alert(errorMessage(e)); return }
+  if (fixedBook.value) {
+    applyFixedPrices()
+    showSaveToast(`Fixed project prices from ${priceBookName.value} applied — save the draft to keep them`)
+    return
+  }
   // New lines use the book's prices; existing lines change only if asked.
   const changes = rows.value.flatMap(row => {
     if (row.rowType !== 'item' || !['product', 'service', 'recurring'].includes(row.source)) return []
@@ -349,11 +372,13 @@ function applyPriceFromHistory(entry: SalePrice) {
   if (priceHistoryTargetRowId.value) {
    const row = rows.value.find(r => r.id === priceHistoryTargetRowId.value)
    if (!row) return
+   if (isFixed(row)) throw new Error('This price is fixed by the project price list.')
    row.unitPrice = priceFromSale(entry.netUnitPrice, entry.fxRate, fxRate.value, row.discountPercent, discountPercent.value)
    recalcRow(row)
   } else {
    const product = priceHistoryProduct.value
    if (!product || !allowedItem('product', product.id)) throw new Error('Choose an item in the selected price book.')
+   if (fixedBook.value) throw new Error('This price is fixed by the project price list.')
    const price = priceFromSale(entry.netUnitPrice, entry.fxRate, 1, 0, discountPercent.value)
    rows.value.push(makeProductRow(product.id, product.sku, product.name, product.manufacturer, product.stockAvailable, product.leadTimeDays, 1, product.unitCost, price))
   }
@@ -387,6 +412,25 @@ function makeServiceRow(pid: string, sku: string, desc: string, rateType: string
   return { id: uid(), rowType: 'item', source: 'service', productId: pid, sku, description: desc, rateType, quantity: qty, multiplier: 1, unitCost: cost, unitPrice: price, discountPercent: 0, lineTotal: lt, marginPercent: price > 0 ? ((price - cost) / price) * 100 : 0, isOptional: false, isSelected: true, isPrintable: true }
 }
 
+function makeRecurringRow(item: CatalogRecurring, qty: number): QuoteRow {
+  const cost = toQuoteCurrency(item.monthlyCost ?? 0); const price = toQuoteCurrency(item.monthlyPrice)
+  return { id: uid(), rowType: 'item', source: 'recurring', productId: item.id, sku: item.sku, description: item.name, billingCycle: item.billingCycle, quantity: qty, multiplier: 12, unitCost: cost, unitPrice: price, discountPercent: 0, lineTotal: qty * 12 * price, marginPercent: price > 0 ? ((price - cost) / price) * 100 : 0, isOptional: false, isSelected: true, isPrintable: true }
+}
+// A quote line for a catalog item at the current book's price, or null when it
+// is no longer in the active catalog.
+function catalogRow(kind: string, id: string, qty: number): QuoteRow | null {
+  if (kind === 'product') {
+    const p = productCatalog.find(x => x.id === id)
+    return p ? makeProductRow(p.id, p.sku, p.name, p.manufacturer, p.stockAvailable, p.stockAvailable === 0 ? p.leadTimeDays : undefined, qty, p.unitCost, p.unitPrice) : null
+  }
+  if (kind === 'service') {
+    const s = serviceCatalog.find(x => x.id === id)
+    return s ? makeServiceRow(s.id, s.sku, s.name, s.rateType, qty, s.unitCost, s.unitPrice) : null
+  }
+  const r = recurringCatalog.find(x => x.id === id)
+  return r ? makeRecurringRow(r, qty) : null
+}
+
 // ── Row Computations ─────────────────────────────────────────
 function changeMargin(row: QuoteRow, event: Event) {
   try { row.unitPrice = priceForMargin(row.unitCost, Number((event.target as HTMLInputElement).value), row.discountPercent); recalcRow(row) }
@@ -406,12 +450,13 @@ const itemRows = computed(() => rows.value.filter(r => r.rowType === 'item'))
 const activeItemRows = computed(() => itemRows.value.filter(r => !r.isOptional || r.isSelected))
 
 // ── Totals ───────────────────────────────────────────────────
-const subtotal = computed(() => activeItemRows.value.reduce((s, r) => s + r.lineTotal, 0))
-const discountAmount = computed(() => subtotal.value * (discountPercent.value / 100))
-const subtotalAfterDiscount = computed(() => subtotal.value - discountAmount.value)
+const totals = computed(() => quoteTotals(activeItemRows.value.map(r => r.lineTotal), discountPercent.value || 0, vatPercent.value || 0))
+const subtotal = computed(() => totals.value.subtotal)
+const discountAmount = computed(() => totals.value.discount)
+const subtotalAfterDiscount = computed(() => totals.value.net)
 const vatPercent = ref(15)
-const vatAmount = computed(() => subtotalAfterDiscount.value * (vatPercent.value / 100))
-const total = computed(() => subtotalAfterDiscount.value + vatAmount.value)
+const vatAmount = computed(() => totals.value.vat)
+const total = computed(() => totals.value.total)
 const totalCost = computed(() => activeItemRows.value.reduce((s, r) => s + r.quantity * r.multiplier * r.unitCost, 0))
 const marginAmount = computed(() => subtotalAfterDiscount.value - totalCost.value)
 const overallMargin = computed(() => subtotalAfterDiscount.value > 0 ? (marginAmount.value / subtotalAfterDiscount.value) * 100 : 0)
@@ -454,7 +499,7 @@ const tabCounts = computed(() => ({
 }))
 
 // ── Add Items: Search ────────────────────────────────────────
-const addSource = ref<ItemSource>('product')
+const addSource = ref<ItemSource | 'kit'>('product')
 const searchQuery = ref('')
 const catalogOpen = ref(true)
 
@@ -490,23 +535,38 @@ const searchResults = computed<{ id: string; sku: string; name: string; meta: st
   return []
 })
 
+// ── Add Items: Kits ──────────────────────────────────────────
+const kits = computed(() => currentBook.value?.kits ?? [])
+const kitCounts = ref<Record<string, number>>({})
+watch(kits, list => { if (!list.length && addSource.value === 'kit') addSource.value = 'product' })
+const kitResults = computed(() => {
+  const q = searchQuery.value.toLowerCase().trim()
+  return kits.value.map(kit => ({
+    kit,
+    price: toQuoteCurrency(kitPrice(kit, currentBook.value?.entries ?? [])),
+    contents: kit.items.map(item => `${item.quantity} × ${currentBook.value?.entries.find(e => (e.kind ?? 'product') === item.kind && e.productId === item.itemId)?.productName ?? 'Unknown item'}`).join(', '),
+  })).filter(entry => !q || entry.kit.name.toLowerCase().includes(q) || entry.contents.toLowerCase().includes(q))
+})
+// A kit becomes a heading and one line per item, each at the book's price, so
+// stock, purchasing and margin work per item as for any other line.
+function addKit(kit: PriceBookKit) {
+  if (locked.value) return
+  const count = kitCounts.value[kit.name] ?? 1
+  try {
+    const added = kitLines(kit, count).map(item => catalogRow(item.kind, item.itemId, item.quantity))
+    if (added.some(row => !row)) throw new Error(`“${kit.name}” contains an item that is no longer in the active catalog. Update the kit in the price book first.`)
+    addHeading(count === 1 ? kit.name : `${kit.name} × ${count}`)
+    rows.value.push(...added as QuoteRow[])
+    showSaveToast(`Added ${count} × ${kit.name}`)
+    kitCounts.value[kit.name] = 1
+  } catch (e) { window.alert(errorMessage(e)) }
+}
+
 function selectSearchItem(item: { id: string }) {
   if (locked.value || !allowedItem(addSource.value, item.id)) return
-  if (addSource.value === 'product') {
-    const p = productCatalog.find(x => x.id === item.id)
-    if (!p) return
-    rows.value.push(makeProductRow(p.id, p.sku, p.name, p.manufacturer, p.stockAvailable, p.stockAvailable === 0 ? p.leadTimeDays : undefined, 1, p.unitCost, p.unitPrice))
-  } else if (addSource.value === 'service') {
-    const s = serviceCatalog.find(x => x.id === item.id)
-    if (!s) return
-    rows.value.push(makeServiceRow(s.id, s.sku, s.name, s.rateType, 1, s.unitCost, s.unitPrice))
-  } else if (addSource.value === 'recurring') {
-    const r = recurringCatalog.find(x => x.id === item.id)
-    if (!r) return
-    const mc = toQuoteCurrency(r.monthlyCost ?? 0); const mp = toQuoteCurrency(r.monthlyPrice)
-    const row: QuoteRow = { id: uid(), rowType: 'item', source: 'recurring', productId: r.id, sku: r.sku, description: r.name, billingCycle: r.billingCycle, quantity: 1, multiplier: 12, unitCost: mc, unitPrice: mp, discountPercent: 0, lineTotal: 12 * mp, marginPercent: mp > 0 ? ((mp - mc) / mp) * 100 : 0, isOptional: false, isSelected: true, isPrintable: true }
-    rows.value.push(row)
-  }
+  const row = catalogRow(addSource.value, item.id, 1)
+  if (!row) return
+  rows.value.push(row)
   searchQuery.value = ''
 }
 
@@ -519,26 +579,17 @@ function handleQuickAdd() {
   const skuPart = (parts[0] ?? '').toUpperCase()
   const qty = parts.length > 1 ? parseInt(parts[1] ?? '1') || 1 : 1
 
-  const found = productCatalog.find(p => allowedItem('product', p.id) && p.sku.toUpperCase() === skuPart) ||
-    serviceCatalog.find(s => allowedItem('service', s.id) && s.sku.toUpperCase() === skuPart)
-  if (found && 'manufacturer' in found) {
-    const p = found as CatalogProduct
-    rows.value.push(makeProductRow(p.id, p.sku, p.name, p.manufacturer, p.stockAvailable, p.stockAvailable === 0 ? p.leadTimeDays : undefined, qty, p.unitCost, p.unitPrice))
-  } else if (found) {
-    const s = found as CatalogService
-    rows.value.push(makeServiceRow(s.id, s.sku, s.name, s.rateType, qty, s.unitCost, s.unitPrice))
-  } else {
-    const recFound = recurringCatalog.find(r => allowedItem('recurring', r.id) && r.sku.toUpperCase() === skuPart)
-    if (recFound) {
-      const mc = toQuoteCurrency(recFound.monthlyCost ?? 0); const mp = toQuoteCurrency(recFound.monthlyPrice)
-      rows.value.push({ id: uid(), rowType: 'item', source: 'recurring', productId: recFound.id, sku: recFound.sku, description: recFound.name, billingCycle: recFound.billingCycle, quantity: qty, multiplier: 12, unitCost: mc, unitPrice: mp, discountPercent: 0, lineTotal: qty * 12 * mp, marginPercent: mp > 0 ? ((mp - mc) / mp) * 100 : 0, isOptional: false, isSelected: true, isPrintable: true })
-    } else {
-      showSaveToast(`SKU "${skuPart}" not found`)
-      return
-    }
+  const catalogs = [['product', productCatalog], ['service', serviceCatalog], ['recurring', recurringCatalog]] as const
+  for (const [kind, items] of catalogs) {
+    const match = items.find(item => allowedItem(kind, item.id) && item.sku.toUpperCase() === skuPart)
+    const row = match && catalogRow(kind, match.id, qty)
+    if (!row) continue
+    rows.value.push(row)
+    quickAddValue.value = ''
+    showSaveToast(`Added ${qty}× ${skuPart}`)
+    return
   }
-  quickAddValue.value = ''
-  showSaveToast(`Added ${qty}× ${skuPart}`)
+  showSaveToast(`SKU "${skuPart}" not found`)
 }
 
 // ── Add Special Rows ─────────────────────────────────────────
@@ -546,8 +597,8 @@ function addWriteInRow() {
   rows.value.push({ id: uid(), rowType: 'item', source: 'write-in', sku: '', description: '', quantity: 1, multiplier: 1, unitCost: 0, unitPrice: 0, discountPercent: 0, lineTotal: 0, marginPercent: 0, isOptional: false, isSelected: true, isPrintable: true })
 }
 
-function addHeading() {
-  rows.value.push({ id: uid(), rowType: 'heading', source: 'write-in', sku: '', description: '', headingText: 'Section Title', quantity: 0, multiplier: 1, unitCost: 0, unitPrice: 0, discountPercent: 0, lineTotal: 0, marginPercent: 0, isOptional: false, isSelected: true, isPrintable: true })
+function addHeading(text = 'Section Title') {
+  rows.value.push({ id: uid(), rowType: 'heading', source: 'write-in', sku: '', description: '', headingText: text, quantity: 0, multiplier: 1, unitCost: 0, unitPrice: 0, discountPercent: 0, lineTotal: 0, marginPercent: 0, isOptional: false, isSelected: true, isPrintable: true })
 }
 
 function addComment() {
@@ -631,6 +682,7 @@ async function loadQuote() {
     void loadVersions()
     void loadJobSites(quote.data)
     await applyBookPrices(priceBookId.value)
+    if (!locked.value) applyFixedPrices()
   } catch (error) { window.alert(errorMessage(error)) }
 }
 onMounted(async () => {
@@ -648,6 +700,11 @@ onMounted(async () => {
   }
   try { teams.value = (await http.get<ApiResponse<typeof teams.value>>('/quotes/team-options')).data.data } catch (error) { catalogError.value = 'Quotation teams could not be loaded: ' + errorMessage(error) }
   await loadQuote()
+  // The quotations list opens a locked quote with the revision ready to start.
+  if (route.query.revise) {
+    void router.replace({ path: route.path })
+    if (canRevise.value) openRevise()
+  }
 })
 watch(() => route.params.id, (id, previous) => {
   if (id && previous && id !== previous && route.path.endsWith('/builder')) void loadQuote()
@@ -698,6 +755,11 @@ async function transition(action: 'submit' | 'approve' | 'reject' | 'send' | 'ac
   } catch (error) { window.alert(errorMessage(error)) }
   finally { saving.value = false }
 }
+// A draft is edited directly and a pending version is returned to draft first.
+// Revising an accepted version keeps it as the sale until the new one is accepted.
+const canRevise = computed(() => ['approved', 'sent', 'accepted', 'declined', 'expired'].includes(quoteStatus.value) && isCurrent.value && auth.can('quotes:revise'))
+const acceptedVersion = computed(() => loadedQuote.value?.acceptedVersion)
+const acceptedVersionId = computed(() => versions.value.find(v => v.version === acceptedVersion.value)?.id)
 const reviseOpen = ref(false)
 const reviseReason = ref('')
 const reviseError = ref('')
@@ -833,7 +895,8 @@ function exportExcel() {
   <div class="builder-page">
     <AppDialog v-model:open="contractOpen" title="Create contract from accepted quote" :busy="saving"><p>The contract will use this accepted quote's saved amount and currency.</p><form id="convert-contract" @submit.prevent="convertToContract"><label class="form-label" for="contract-start">Start date</label><input id="contract-start" v-model="contractDates.startDate" class="input form-input" type="date" required /><label class="form-label" for="contract-end">End date</label><input id="contract-end" v-model="contractDates.endDate" class="input form-input" type="date" required :min="contractDates.startDate" /><p v-if="contractError" class="form-error" role="alert">{{ contractError }}</p></form><template #footer><button class="btn" :disabled="saving" @click="contractOpen = false">Cancel</button><button class="btn btn-primary" form="convert-contract" type="submit" :disabled="saving">Create contract</button></template></AppDialog>
     <AppDialog v-model:open="reviseOpen" title="Revise this quote" :busy="saving">
-      <p>A new version {{ version + 1 }} is created with the same quote number. This version is frozen and kept in the history.</p>
+      <p>A new version {{ version + 1 }} is created with the same quote number. {{ quoteStatus === 'accepted' ? '' : 'This version is frozen and kept in the history.' }}</p>
+      <p v-if="quoteStatus === 'accepted'">Version {{ version }} stays the accepted sale, unchanged, until the customer accepts version {{ version + 1 }}. Stock already held and orders already placed then move to the new version.</p>
       <form id="revise-form" @submit.prevent="createRevision">
         <label class="form-label" for="revise-reason">Reason for the revision</label>
         <textarea id="revise-reason" v-model="reviseReason" class="form-input" rows="3" required maxlength="500" placeholder="e.g. Customer asked for two more cameras at the Jeddah branch" />
@@ -866,7 +929,7 @@ function exportExcel() {
         <button v-if="quoteStatus === 'sent' && auth.can('quotes:accept')" class="btn btn-sm" :disabled="saving" @click="transition('accept')">Mark accepted</button>
         <button v-if="quoteStatus === 'sent' && auth.can('quotes:accept')" class="btn btn-sm" :disabled="saving" @click="transition('decline')">Mark declined</button>
         <button v-if="quoteStatus === 'accepted' && auth.can('contracts:create')" class="btn btn-sm" :disabled="saving" @click="contractError = ''; contractOpen = true">Create contract</button>
-        <button v-if="['approved', 'sent', 'declined', 'expired'].includes(quoteStatus) && isCurrent && auth.can('quotes:revise')" class="btn btn-sm" :disabled="saving" @click="openRevise">Revise</button>
+        <button v-if="canRevise" class="btn btn-sm" :disabled="saving" @click="openRevise">Revise</button>
         <button class="btn btn-secondary btn-sm" @click="saveDraft" :disabled="locked"><Save :size="14" /> Save Draft</button>
         <button v-if="auth.can('quotes:submit')" class="btn btn-primary btn-sm" @click="submitForApproval" :disabled="locked"><Send :size="14" /> Submit</button>
       </div>
@@ -876,10 +939,18 @@ function exportExcel() {
       You are viewing version {{ version }}, which has been superseded. It is read-only.
       <button v-if="currentVersionId" class="btn btn-sm" @click="router.push(`/quotes/${currentVersionId}/builder`)">Open the current version</button>
     </div>
+    <div v-else-if="quoteStatus === 'accepted' && canRevise" class="version-banner version-banner--info" role="status">
+      This version is accepted, so it is read-only. To change it, start a new version; this one stays in the history.
+      <button class="btn btn-sm" :disabled="saving" @click="openRevise">Revise quote</button>
+    </div>
+    <div v-else-if="acceptedVersion" class="version-banner version-banner--info" role="status">
+      <span>Version {{ acceptedVersion }} is the accepted sale until this version is accepted.<template v-if="revisionReason"> Reason for version {{ version }}: {{ revisionReason }}</template></span>
+      <button v-if="acceptedVersionId" class="btn btn-sm" @click="router.push(`/quotes/${acceptedVersionId}/builder`)">Open version {{ acceptedVersion }}</button>
+    </div>
     <div v-else-if="revisionReason" class="version-banner version-banner--info" role="status">Version {{ version }} — {{ revisionReason }}</div>
 
     <!-- Info Bar -->
-    <div class="info-bar">
+    <div v-show="panels.details" id="quote-details" class="info-bar">
       <label class="info-field">Quotation team<select v-model="teamId" :disabled="locked" class="info-select"><option v-if="!loadedQuote?.teamId || auth.user?.role === 'admin'" value="">Unassigned</option><option v-for="team in teams" :key="team.id" :value="team.id">{{ team.name }}</option></select></label>
       <div class="info-field">
         <label class="info-label">Customer</label>
@@ -905,9 +976,10 @@ function exportExcel() {
         <label class="info-label" for="quote-price-book">Price book</label>
         <select v-if="!locked && canPrice" id="quote-price-book" class="info-select" :value="priceBookId" @change="changePriceBook(($event.target as HTMLSelectElement).value)">
           <option value="">Standard pricing</option>
-          <option v-for="b in bookOptions" :key="b.id" :value="b.id">{{ b.name }}{{ b.customerId ? ' · customer' : '' }}</option>
+          <option v-for="b in bookOptions" :key="b.id" :value="b.id">{{ b.name }}{{ b.opportunityId ? ' · project, fixed prices' : b.customerId ? ' · customer' : '' }}</option>
         </select>
         <span v-else class="info-value">{{ priceBookName || 'Standard pricing' }}</span>
+        <span v-if="fixedBook" class="fixed-note"><Lock :size="11" /> Prices fixed for this project</span>
       </div>
       <div class="info-field">
         <label class="info-label">Valid Until</label>
@@ -957,11 +1029,28 @@ function exportExcel() {
       <button :class="['builder-tab', builderTab === 'notes' && 'builder-tab--active']" @click="builderTab = 'notes'">
         <FileText :size="16" /> Notes
       </button>
+      <div class="panel-toggles">
+        <button type="button" class="btn btn-ghost btn-sm" :aria-expanded="panels.details" aria-controls="quote-details" @click="panels.details = !panels.details">
+          <component :is="panels.details ? ChevronsDownUp : ChevronsUpDown" :size="14" /> {{ panels.details ? 'Hide details' : 'Show details' }}
+        </button>
+        <button v-if="builderTab === 'items'" type="button" class="btn btn-ghost btn-sm" :aria-expanded="panels.summary" aria-controls="quote-summary" @click="panels.summary = !panels.summary">
+          <component :is="panels.summary ? PanelRightClose : PanelRightOpen" :size="14" /> {{ panels.summary ? 'Hide summary' : 'Show summary' }}
+        </button>
+      </div>
     </div>
 
     <!-- Tab: Document Items -->
-    <div v-show="builderTab === 'items'" class="builder-content">
+    <div v-show="builderTab === 'items'" class="builder-content" :class="{ 'builder-content--wide': !panels.summary }">
       <div class="builder-main">
+        <!-- With the summary hidden the totals stay in one line above the items. -->
+        <div v-if="!panels.summary" class="summary-strip">
+          <span>Subtotal <strong class="text-mono">{{ currency }} {{ formatSAR(subtotal) }}</strong></span>
+          <span v-if="discountPercent">Discount {{ discountPercent }}% <strong class="text-mono">- {{ currency }} {{ formatSAR(discountAmount) }}</strong></span>
+          <span>VAT <strong class="text-mono">{{ currency }} {{ formatSAR(vatAmount) }}</strong></span>
+          <span>Total <strong class="text-mono summary-strip-total">{{ currency }} {{ formatSAR(total) }}</strong></span>
+          <span v-if="canSeeMargins">Margin <strong :class="marginClass(overallMargin)">{{ overallMargin.toFixed(1) }}%</strong></span>
+          <span v-if="requiresApproval" class="badge badge-warning" :title="approvalReasons.join(', ')">Approval required</span>
+        </div>
         <!-- Add Items Panel -->
         <div v-if="!locked" class="card add-panel">
           <div class="add-panel-body">
@@ -972,14 +1061,15 @@ function exportExcel() {
                 <button v-for="src in (['product', 'service', 'recurring'] as ItemSource[])" :key="src" :class="['source-tab', addSource === src && 'source-tab--active']" @click="addSource = src">
                   <component :is="sourceIcons[src]" :size="14" /> {{ sourceLabels[src] }}
                 </button>
+                <button v-if="kits.length" :class="['source-tab', addSource === 'kit' && 'source-tab--active']" @click="addSource = 'kit'"><Boxes :size="14" /> Kits</button>
               </div>
               <button type="button" class="catalog-count" :aria-expanded="catalogOpen" @click="catalogOpen = !catalogOpen">
                 <component :is="catalogOpen ? ChevronDown : ChevronRight" :size="13" />
-                {{ catalogCounts[addSource as 'product' | 'service' | 'recurring'] }} in catalog
+                {{ addSource === 'kit' ? `${kits.length} in this price book` : `${catalogCounts[addSource as 'product' | 'service' | 'recurring']} in catalog` }}
               </button>
               <div class="add-special-btns">
                 <button v-if="!priceBookId && canPrice && canSeeMargins" :disabled="locked" class="btn btn-ghost btn-sm" @click="addWriteInRow" title="Write-in (external item)"><FileText :size="14" /> Write-in</button>
-                <button :disabled="locked" class="btn btn-ghost btn-sm" @click="addHeading" title="Section heading"><Hash :size="14" /> Heading</button>
+                <button :disabled="locked" class="btn btn-ghost btn-sm" @click="addHeading()" title="Section heading"><Hash :size="14" /> Heading</button>
                 <button :disabled="locked" class="btn btn-ghost btn-sm" @click="addComment" title="Comment line"><MessageSquare :size="14" /> Comment</button>
                 <button :disabled="locked" class="btn btn-ghost btn-sm" @click="addSubtotalLine" title="Subtotal line"><Minus :size="14" /> Subtotal</button>
               </div>
@@ -990,10 +1080,25 @@ function exportExcel() {
               <div class="add-search-wrapper">
                 <div class="search-input">
                   <Search :size="16" class="search-icon" />
-                  <input v-model="searchQuery" type="text" class="form-input" :placeholder="`Search ${sourceLabels[addSource].toLowerCase()}s by SKU or name...`" />
+                  <input v-model="searchQuery" type="text" class="form-input" :placeholder="addSource === 'kit' ? 'Search kits by name or item...' : `Search ${sourceLabels[addSource].toLowerCase()}s by SKU or name...`" />
                 </div>
 
-                <div v-if="catalogOpen && searchResults.length" class="catalog-list">
+                <div v-if="catalogOpen && addSource === 'kit'" class="catalog-list">
+                  <div v-for="{ kit, price, contents } in kitResults" :key="kit.name" class="kit-item">
+                    <div class="dd-main">
+                      <span class="dd-name font-medium">{{ kit.name }}</span>
+                      <span class="dd-meta">{{ contents }}</span>
+                    </div>
+                    <div class="dd-right">
+                      <span class="dd-price">{{ currency }} {{ formatSAR(price) }} / kit</span>
+                      <input :value="kitCounts[kit.name] ?? 1" type="number" min="1" step="1" class="form-input kit-count" :aria-label="`Number of ${kit.name} kits`" @input="kitCounts[kit.name] = Number(($event.target as HTMLInputElement).value)" />
+                      <button type="button" class="btn btn-primary btn-sm" @click="addKit(kit)"><Plus :size="14" /> Add kit</button>
+                    </div>
+                  </div>
+                  <div v-if="!kitResults.length" class="dd-empty-inner"><Search :size="16" /> No kits match "{{ searchQuery }}"</div>
+                </div>
+
+                <div v-else-if="catalogOpen && searchResults.length" class="catalog-list">
                   <div v-for="item in searchResults" :key="item.id" class="dd-item-wrap">
                     <button type="button" class="dd-item" @click="selectSearchItem(item)">
                       <div class="dd-main">
@@ -1014,9 +1119,9 @@ function exportExcel() {
                   </div>
                 </div>
 
-                <div v-if="catalogOpen && !searchResults.length" class="catalog-list dd-empty">
+                <div v-else-if="catalogOpen" class="catalog-list dd-empty">
                   <div v-if="searchQuery.trim()" class="dd-empty-inner"><Search :size="16" /> No results for "{{ searchQuery }}"</div>
-                  <div v-else class="dd-empty-inner"><Search :size="16" /> No {{ sourceLabels[addSource].toLowerCase() }}s in the catalog yet. Run the catalog seed or add them under {{ addSource === 'product' ? 'Products' : addSource === 'service' ? 'Services' : 'Recurring Services' }}.</div>
+                  <div v-else class="dd-empty-inner"><Search :size="16" /> No {{ sourceLabels[addSource as ItemSource].toLowerCase() }}s in the catalog yet. Run the catalog seed or add them under {{ addSource === 'product' ? 'Products' : addSource === 'service' ? 'Services' : 'Recurring Services' }}.</div>
                 </div>
               </div>
 
@@ -1152,17 +1257,18 @@ function exportExcel() {
                       <input v-if="canSeeMargins && row.source === 'write-in' && !loadedQuote?.lineItems.some(line => line.id === row.id)" v-model.number="row.unitCost" :disabled="locked" class="inline-input inline-input--price" type="number" min="0" step="0.01" aria-label="Initial unit cost" @change="recalcRow(row)" /><span v-else-if="canSeeMargins" title="Unit cost is fixed for this line">{{ formatSAR(row.unitCost) }}</span><span v-else>Restricted</span>
                     </td>
                     <td class="text-right col-price">
-                      <input :disabled="locked || !canPrice" v-model.number="row.unitPrice" type="number" step="0.01" min="0" class="inline-input inline-input--price" @change="recalcRow(row)" />
+                      <input :disabled="locked || !canPrice || isFixed(row)" v-model.number="row.unitPrice" type="number" step="0.01" min="0" class="inline-input inline-input--price" :title="isFixed(row) ? 'Fixed by the project price list' : undefined" :aria-label="`Unit price for ${row.description}`" @change="recalcRow(row)" />
+                      <span v-if="isFixed(row)" class="fixed-note"><Lock :size="10" /> Fixed</span>
                     </td>
                     <td class="text-right col-disc">
                       <div class="disc-wrap">
-                        <input :disabled="locked || !canPrice" v-model.number="row.discountPercent" type="number" step="0.5" min="0" max="100" class="inline-input inline-input--disc" @change="recalcRow(row)" />
+                        <input :disabled="locked || !canPrice || isFixed(row)" v-model.number="row.discountPercent" type="number" step="0.5" min="0" max="100" class="inline-input inline-input--disc" @change="recalcRow(row)" />
                         <span class="disc-sym">%</span>
                       </div>
                     </td>
                     <td class="text-right col-total whitespace-nowrap font-medium">{{ currency }} {{ formatSAR(row.lineTotal) }}</td>
                     <td class="text-right col-margin">
-                      <input v-if="canSeeMargins" :disabled="locked || !canPrice" :value="row.marginPercent.toFixed(1)" type="number" step="0.1" max="99.99" class="inline-input inline-input--price" :aria-label="`Margin percentage for ${row.description}`" @change="changeMargin(row, $event)" /><span v-else>Restricted</span>
+                      <input v-if="canSeeMargins" :disabled="locked || !canPrice || isFixed(row)" :value="row.marginPercent.toFixed(1)" type="number" step="0.1" max="99.99" class="inline-input inline-input--price" :aria-label="`Margin percentage for ${row.description}`" @change="changeMargin(row, $event)" /><span v-else>Restricted</span>
                     </td>
                     <td class="col-opt">
                       <button :disabled="locked" class="opt-btn" :class="{ 'opt-btn--active': row.isOptional }" :title="row.isOptional ? 'Mark as required' : 'Mark as optional'" @click="toggleOptional(row)">
@@ -1194,7 +1300,7 @@ function exportExcel() {
       </div>
 
       <!-- Summary Panel -->
-      <div class="builder-summary">
+      <div v-if="panels.summary" id="quote-summary" class="builder-summary">
         <div class="card summary-card">
           <div class="card-body">
             <h3 class="summary-title">Quote Summary</h3>
@@ -1537,7 +1643,7 @@ function exportExcel() {
         </div>
       </div>
     </Teleport>
-    <ProductPriceHistoryDialog v-if="priceHistoryProduct" v-model:open="showPriceHistoryModal" :product-id="priceHistoryProduct.id" :sku="priceHistoryProduct.sku" :product-name="priceHistoryProduct.name" :customer-id="customerId" :customer-name="customerName" :disabled="locked || !canPrice" @use-price="applyPriceFromHistory" />
+    <ProductPriceHistoryDialog v-if="priceHistoryProduct" v-model:open="showPriceHistoryModal" :product-id="priceHistoryProduct.id" :sku="priceHistoryProduct.sku" :product-name="priceHistoryProduct.name" :customer-id="customerId" :customer-name="customerName" :disabled="locked || !canPrice || fixedBook" @use-price="applyPriceFromHistory" />
   </div>
 </template>
 
@@ -1588,6 +1694,15 @@ function exportExcel() {
 
 /* Content Layout */
 .builder-content { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: var(--space-5); align-items: start; }
+.builder-content--wide { grid-template-columns: minmax(0, 1fr); }
+.panel-toggles { display: flex; gap: var(--space-1); margin-left: auto; align-items: center; }
+.summary-strip { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-5); padding: var(--space-3) var(--space-4); background: var(--content-surface); border: 1px solid var(--color-neutral-200); border-radius: var(--radius-lg); font-size: var(--text-sm); color: var(--color-neutral-600); }
+.summary-strip strong { color: var(--color-neutral-900); margin-left: 4px; }
+.summary-strip .summary-strip-total { color: var(--color-primary); font-size: var(--text-base); }
+.fixed-note { display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-xs); color: var(--color-neutral-500); white-space: nowrap; }
+.kit-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+.kit-item:not(:last-child) { border-bottom: 1px solid var(--color-neutral-100); }
+.kit-count { width: 72px; text-align: center; }
 .builder-main { min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
 
 /* Add Panel */

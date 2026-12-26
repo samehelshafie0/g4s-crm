@@ -129,12 +129,15 @@ func (h *QuoteHandler) SaveBuilder(c *gin.Context) {
 		if !middleware.Can(c, "quotes:pricing") && (req.DiscountPercent != quote.DiscountPercent || req.VATPercent != quote.VATPercent || (changeBook && !sameID(quote.PriceBookID, priceBookID))) {
 			return errQuotePermission
 		}
-		if changeBook {
-			if err := eligiblePriceBook(tx, priceBookID, quote.CustomerID); err != nil {
-				return invalid("That price book is not active, not in date or not for this customer")
+		// A list is checked when it is chosen or when items are added from it, so
+		// a quote already priced from a list that has since expired still saves.
+		if changeBook && !sameID(quote.PriceBookID, priceBookID) {
+			if err := eligiblePriceBook(tx, priceBookID, quote.CustomerID, quote.OpportunityID, quote.ContractID); err != nil {
+				return err
 			}
 			quote.PriceBookID = priceBookID
 		}
+		bookChecked := false
 		allowedSites, err := quoteSites(tx, &quote)
 		if err != nil {
 			return err
@@ -197,6 +200,7 @@ func (h *QuoteHandler) SaveBuilder(c *gin.Context) {
 			sameItem := exists && old.Source == row.Source && sameID(old.ProductID, row.ProductID) && sameID(old.ServiceID, row.ServiceID) && sameID(old.RecurringServiceID, row.RecurringServiceID)
 			if sameItem {
 				line.ID = old.ID
+				line.OriginLineID = old.OriginLineID
 				// Cost is a snapshot. Editing selling price or margin never changes it.
 				line.UnitCost = old.UnitCost
 				line.SupplierQuoteItemID = old.SupplierQuoteItemID
@@ -204,6 +208,12 @@ func (h *QuoteHandler) SaveBuilder(c *gin.Context) {
 					return errQuotePermission
 				}
 			} else if row.RowType == "item" {
+				if !bookChecked {
+					if err := eligiblePriceBook(tx, quote.PriceBookID, quote.CustomerID, quote.OpportunityID, quote.ContractID); err != nil {
+						return err
+					}
+					bookChecked = true
+				}
 				if err := validateBookItem(tx, quote.PriceBookID, row.Source, row.ProductID, row.ServiceID, row.RecurringServiceID); err != nil {
 					return err
 				}
@@ -246,6 +256,9 @@ func (h *QuoteHandler) SaveBuilder(c *gin.Context) {
 			}
 			line.Calculate()
 			lines = append(lines, line)
+		}
+		if err := applyFixedPrices(tx, &quote, lines); err != nil {
+			return err
 		}
 		if err := tx.Where("quote_id = ?", quote.ID).Unscoped().Delete(&models.QuoteLineItem{}).Error; err != nil {
 			return err
@@ -328,13 +341,22 @@ func (h *QuoteHandler) ConvertToContract(c *gin.Context) {
 		if quote.Status != models.QuoteStatusAccepted {
 			return errQuoteState
 		}
-		err := tx.First(&result, "quote_id = ?", quote.ID).Error
+		// One contract per quote number: a revised sale keeps the contract its
+		// first accepted version was converted into.
+		err := tx.Where("quote_id IN (SELECT id FROM quotes WHERE quote_number = ?)", quote.QuoteNumber).Order("created_at").First(&result).Error
 		if err == nil {
 			reused = true
 			return nil
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
+		}
+		sale, err := saleFor(tx, quote.QuoteNumber)
+		if err != nil {
+			return err
+		}
+		if sale != nil && sale.ID != quote.ID {
+			return invalid("A later version of this quote has been accepted; convert that version")
 		}
 		number, err := seqgen.NextNumber(tx, "contract")
 		if err != nil {

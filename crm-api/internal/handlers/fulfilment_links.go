@@ -27,10 +27,17 @@ func committedLine(tx *gorm.DB, lineID uuid.UUID, productID uuid.UUID) (models.Q
 	if quote.Status != models.QuoteStatusAccepted {
 		return line, quote, invalid("Stock and orders can only be committed to an accepted quote")
 	}
+	sale, err := saleFor(tx, quote.QuoteNumber)
+	if err != nil {
+		return line, quote, err
+	}
+	if sale != nil && sale.ID != quote.ID {
+		return line, quote, invalid(fmt.Sprintf("Version %d of %s has been accepted since; choose the line on that version", sale.Version, quote.QuoteNumber))
+	}
 	if line.ProductID == nil || *line.ProductID != productID {
 		return line, quote, invalid("The product does not match the quote line it fulfils")
 	}
-	if (line.IsOptional && !line.IsSelected) || (line.RowType != "" && line.RowType != "item") || (line.FulfilmentSource != nil && *line.FulfilmentSource == "service") {
+	if !takesGoods(line) {
 		return line, quote, invalid("Only selected material lines can be committed")
 	}
 	return line, quote, nil
@@ -48,16 +55,23 @@ func lineNeed(line models.QuoteLineItem) int {
 	return int(math.Ceil(line.Quantity * multiplier))
 }
 
-// Callers hold the product lock before reading commitments. Draft orders count
-// too, so two buyers cannot reserve the same demand before approval.
-func lineRemaining(tx *gorm.DB, line models.QuoteLineItem, excludePO uuid.UUID) (int, error) {
-	var held, outstanding int
-	if err := tx.Model(&models.StockReservation{}).Where("quote_line_item_id = ? AND status IN ('active', 'fulfilled')", line.ID).Select("COALESCE(SUM(qty), 0)").Scan(&held).Error; err != nil {
-		return 0, err
+// lineCommitted counts what is held in stock and what is still to arrive for a
+// line. Draft orders count too, so two buyers cannot reserve the same demand
+// before approval.
+func lineCommitted(tx *gorm.DB, lineID, excludePO uuid.UUID) (held, outstanding int, err error) {
+	if err = tx.Model(&models.StockReservation{}).Where("quote_line_item_id = ? AND status IN ('active', 'fulfilled')", lineID).Select("COALESCE(SUM(qty), 0)").Scan(&held).Error; err != nil {
+		return 0, 0, err
 	}
-	if err := tx.Table("purchase_order_items AS i").Joins("JOIN purchase_orders p ON p.id = i.purchase_order_id").
-		Where("i.quote_line_item_id = ? AND i.deleted_at IS NULL AND p.deleted_at IS NULL AND p.status <> 'cancelled' AND p.id <> ?", line.ID, excludePO).
-		Select("COALESCE(SUM(GREATEST(i.quantity - i.received_qty, 0)), 0)").Scan(&outstanding).Error; err != nil {
+	err = tx.Table("purchase_order_items AS i").Joins("JOIN purchase_orders p ON p.id = i.purchase_order_id").
+		Where("i.quote_line_item_id = ? AND i.deleted_at IS NULL AND p.deleted_at IS NULL AND p.status <> 'cancelled' AND p.id <> ?", lineID, excludePO).
+		Select("COALESCE(SUM(GREATEST(i.quantity - i.received_qty, 0)), 0)").Scan(&outstanding).Error
+	return held, outstanding, err
+}
+
+// Callers hold the product lock before reading commitments.
+func lineRemaining(tx *gorm.DB, line models.QuoteLineItem, excludePO uuid.UUID) (int, error) {
+	held, outstanding, err := lineCommitted(tx, line.ID, excludePO)
+	if err != nil {
 		return 0, err
 	}
 	return max(0, lineNeed(line)-held-outstanding), nil
@@ -137,6 +151,8 @@ func jobHold(tx *gorm.DB, item models.PurchaseOrderItem, received int, location 
 // jobLines maps each product on a job's accepted quote to the one line that
 // quotes it, so a supplier quote converted to an order stays tied to the job.
 // Products quoted on more than one line require an explicit line selection.
+// A source quote stands for its number: the accepted version in force is used,
+// so an offer gathered against an earlier version still buys for the job.
 func jobLines(tx *gorm.DB, opportunityID, sourceQuoteID *uuid.UUID) (*uuid.UUID, *models.Quote, map[uuid.UUID]uuid.UUID, error) {
 	if opportunityID == nil && sourceQuoteID == nil {
 		return nil, nil, nil, nil
@@ -144,7 +160,7 @@ func jobLines(tx *gorm.DB, opportunityID, sourceQuoteID *uuid.UUID) (*uuid.UUID,
 	var accepted models.Quote
 	query := tx.Where("status = ?", models.QuoteStatusAccepted)
 	if sourceQuoteID != nil {
-		query = query.Where("id = ?", sourceQuoteID)
+		query = query.Where("quote_number = (SELECT quote_number FROM quotes WHERE id = ?)", sourceQuoteID)
 	} else {
 		query = query.Where("opportunity_id = ?", opportunityID)
 	}

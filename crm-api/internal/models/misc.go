@@ -21,16 +21,61 @@ const (
 
 type PriceBook struct {
 	Base
-	Name        string           `gorm:"not null" json:"name"`
-	Type        PriceBookType    `gorm:"not null" json:"type"`
-	Description string           `json:"description"`
-	CustomerID  *uuid.UUID       `gorm:"type:uuid" json:"customerId,omitempty"`
-	Customer    *Customer        `gorm:"foreignKey:CustomerID" json:"customer,omitempty"`
-	ContractID  *uuid.UUID       `gorm:"type:uuid" json:"contractId,omitempty"`
-	ValidFrom   *time.Time       `json:"validFrom,omitempty"`
-	ValidTo     *time.Time       `json:"validTo,omitempty"`
-	IsActive    bool             `gorm:"default:true" json:"isActive"`
-	Entries     []PriceBookEntry `gorm:"foreignKey:PriceBookID" json:"entries,omitempty"`
+	Name        string        `gorm:"not null" json:"name"`
+	Type        PriceBookType `gorm:"not null" json:"type"`
+	Description string        `json:"description"`
+	CustomerID  *uuid.UUID    `gorm:"type:uuid" json:"customerId,omitempty"`
+	Customer    *Customer     `gorm:"foreignKey:CustomerID" json:"customer,omitempty"`
+	ContractID  *uuid.UUID    `gorm:"type:uuid" json:"contractId,omitempty"`
+	// OpportunityID makes this a fixed list for one project: only that project's
+	// quotes can use it, and its prices cannot be changed inside the quote.
+	OpportunityID *uuid.UUID       `gorm:"type:uuid" json:"opportunityId,omitempty"`
+	Opportunity   *Opportunity     `gorm:"foreignKey:OpportunityID" json:"-"`
+	ValidFrom     *time.Time       `json:"validFrom,omitempty"`
+	ValidTo       *time.Time       `json:"validTo,omitempty"`
+	IsActive      bool             `gorm:"default:true" json:"isActive"`
+	Entries       []PriceBookEntry `gorm:"foreignKey:PriceBookID" json:"entries,omitempty"`
+	Kits          []PriceBookKit   `gorm:"foreignKey:PriceBookID" json:"kits,omitempty"`
+}
+
+// PriceBookKit is a named set of the book's items. A kit has no price of its
+// own: each item is charged at the book's price.
+type PriceBookKit struct {
+	ID          uuid.UUID          `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	PriceBookID uuid.UUID          `gorm:"type:uuid;not null" json:"-"`
+	Name        string             `json:"name"`
+	SortOrder   int                `json:"-"`
+	Items       []PriceBookKitItem `gorm:"foreignKey:KitID" json:"items"`
+}
+
+type PriceBookKitItem struct {
+	ID                 uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
+	KitID              uuid.UUID  `gorm:"type:uuid;not null"`
+	Kind               string     `gorm:"not null"`
+	ProductID          *uuid.UUID `gorm:"type:uuid"`
+	ServiceID          *uuid.UUID `gorm:"type:uuid"`
+	RecurringServiceID *uuid.UUID `gorm:"type:uuid"`
+	Quantity           float64
+	SortOrder          int
+}
+
+// ItemID is the catalog item, whichever kind it is.
+func (e PriceBookEntry) ItemID() *uuid.UUID {
+	return firstID(e.ProductID, e.ServiceID, e.RecurringServiceID)
+}
+func (i PriceBookKitItem) ItemID() *uuid.UUID {
+	return firstID(i.ProductID, i.ServiceID, i.RecurringServiceID)
+}
+func (i QuoteLineItem) ItemID() *uuid.UUID {
+	return firstID(i.ProductID, i.ServiceID, i.RecurringServiceID)
+}
+func firstID(ids ...*uuid.UUID) *uuid.UUID {
+	for _, id := range ids {
+		if id != nil {
+			return id
+		}
+	}
+	return nil
 }
 
 type PriceBookEntry struct {

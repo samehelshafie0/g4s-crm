@@ -18,6 +18,8 @@ import {
   RefreshCw,
   GripVertical,
   Percent,
+  Lock,
+  Boxes,
 } from 'lucide-vue-next'
 import type { PriceBook, PriceBookType, PriceBookEntry } from '@/types'
 import { usePriceBooksStore } from '@/stores/priceBooks'
@@ -28,15 +30,23 @@ function formatSAR(v: number): string {
   return v.toLocaleString('en-SA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-import { priceBooksService, customersService, http } from '@/services'
+import PriceBookKits from '@/components/PriceBookKits.vue'
+import { useAuthStore } from '@/stores/auth'
+import { priceBooksService, customersService, opportunitiesService, http } from '@/services'
 import type { ApiResponse } from '@/services/http'
 import { allPages } from '@/services/collections'
 import { errorMessage } from '@/services/payload'
 
 const priceBookStore = usePriceBooksStore()
+const auth = useAuthStore()
+interface Project { id: string; label: string; customerId: string; stage: string }
+const projects = ref<Project[]>([])
+// Open and won jobs; a lost one is offered only if this book already names it.
+const projectOptions = computed(() => projects.value.filter(p => p.id === activeBook.value?.opportunityId || (p.stage !== 'closed-lost' && (!activeBook.value?.customerId || p.customerId === activeBook.value.customerId))))
 async function reloadBooks() { priceBooks.value = (await allPages(priceBooksService.list)).map(book => ({...book, validFrom:book.validFrom?.slice(0,10) ?? '', validTo:book.validTo?.slice(0,10) ?? '', entries:book.entries.map(entry => ({...entry,kind:entry.kind ?? 'product'}))})) }
 onMounted(async () => { try {
  await reloadBooks(); customers.value = (await allPages(customersService.list)).map(c => ({id:c.id,name:c.companyName}))
+ if (auth.can('opportunities:read')) projects.value = (await allPages(opportunitiesService.list)).map(o => ({ id: o.id, label: `${o.opportunityNumber} · ${o.title}`, customerId: o.customerId, stage: o.stage }))
  const catalog = (await http.get<ApiResponse<{products:{id:string;sku:string;name:string;manufacturer:string;unitPrice:number}[];services:{id:string;sku:string;name:string;unitPrice:number}[];recurring:{id:string;sku:string;name:string;monthlyPrice:number}[]}>>('/catalog')).data.data
  catalogItems.push(...catalog.products.map(p => ({...p,kind:'product' as const,standardPrice:p.unitPrice})),...catalog.services.map(p => ({...p,kind:'service' as const,standardPrice:p.unitPrice})),...catalog.recurring.map(p => ({...p,kind:'recurring' as const,standardPrice:p.monthlyPrice})))
  } catch (e) { window.alert(errorMessage(e)) } })
@@ -143,8 +153,14 @@ function addCatalogItem(item: CatalogItem) {
 }
 
 function removeEntry(entryId: string) {
-  if (!activeBook.value) return
-  activeBook.value.entries = activeBook.value.entries.filter(e => e.id !== entryId)
+  const book = activeBook.value
+  const entry = book?.entries.find(e => e.id === entryId)
+  if (!book || !entry) return
+  const inKit = (item: { kind: string; itemId: string }) => item.kind === entry.kind && item.itemId === entry.productId
+  const using = (book.kits ?? []).filter(kit => kit.items.some(inKit))
+  if (using.length && !window.confirm(`${entry.productName} is in ${using.map(kit => `“${kit.name || 'unnamed kit'}”`).join(', ')}. Remove it from the list and from the kit${using.length === 1 ? '' : 's'}?`)) return
+  for (const kit of using) kit.items = kit.items.filter(item => !inKit(item))
+  book.entries = book.entries.filter(e => e.id !== entryId)
 }
 
 function onCustomPriceChange(entry: PBEntry) {
@@ -181,7 +197,7 @@ const summaryStats = computed(() => {
 
 // ── Navigation ──────────────────────────────────────────────
 function openBuilder(book: Omit<PriceBook, 'entries'> & { entries: PBEntry[] }) {
-  activeBook.value = JSON.parse(JSON.stringify(book))
+  activeBook.value = { ...JSON.parse(JSON.stringify(book)), kits: JSON.parse(JSON.stringify(book.kits ?? [])), opportunityId: book.opportunityId ?? '' }
   entryKindFilter.value = 'all'
   searchQuery.value = ''
   kindFilter.value = 'all'
@@ -194,7 +210,7 @@ function createNewBook() {
     id: '', name: '', type: 'standard', description: '',
     validFrom: new Date().toISOString().slice(0, 10),
     validTo: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
-    isActive: true, entries: [],
+    isActive: true, entries: [], kits: [], opportunityId: '',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   }
   entryKindFilter.value = 'all'
@@ -217,14 +233,18 @@ async function saveBook() {
  saveError.value = ''
  if (!book.name?.trim()) { saveError.value = 'Enter a price book name before saving.'; return }
  if (book.type === 'customer-specific' && !book.customerId) { saveError.value = 'Choose the customer this price book is for.'; return }
+ const kits = book.kits ?? []
+ if (kits.some(kit => !kit.name.trim())) { saveError.value = 'Give every kit a name before saving.'; return }
+ const incomplete = kits.find(kit => !kit.items.length || kit.items.some(item => !(item.quantity > 0)))
+ if (incomplete) { saveError.value = `Kit “${incomplete.name}” needs at least one item, each with a quantity.`; return }
  saving.value = true
  try {
   // "None" selections are empty strings in the form; the API expects no value.
-  const header = { ...book, name: book.name.trim(), customerId: book.customerId || null, contractId: book.contractId || null, validFrom: book.validFrom || null, validTo: book.validTo || null } as unknown as Partial<PriceBook>
+  const header = { ...book, name: book.name.trim(), customerId: book.customerId || null, contractId: book.contractId || null, opportunityId: book.opportunityId || null, validFrom: book.validFrom || null, validTo: book.validTo || null } as unknown as Partial<PriceBook>
   const result = book.id ? await priceBooksService.update(book.id, header) : await priceBooksService.create(header)
   book.id = result.data.id
-  const saved = await priceBooksService.replaceEntries(book.id, book.entries)
-  activeBook.value = { ...saved.data, validFrom:saved.data.validFrom?.slice(0,10) ?? '',validTo:saved.data.validTo?.slice(0,10) ?? '',entries:saved.data.entries.map(entry => ({...entry,kind:entry.kind ?? 'product'})) }
+  const saved = await priceBooksService.replaceEntries(book.id, book.entries, kits)
+  activeBook.value = { ...saved.data, opportunityId: saved.data.opportunityId ?? '', validFrom:saved.data.validFrom?.slice(0,10) ?? '',validTo:saved.data.validTo?.slice(0,10) ?? '',entries:saved.data.entries.map(entry => ({...entry,kind:entry.kind ?? 'product'})) }
   await reloadBooks(); saveMessage.value = 'Price book saved'; window.setTimeout(() => {saveMessage.value=''},2500)
  } catch (e) { saveError.value = errorMessage(e) } finally { saving.value=false }
 }
@@ -233,6 +253,15 @@ function onCustomerChange() {
   if (!activeBook.value) return
   const c = customers.value.find(c => c.id === activeBook.value!.customerId)
   activeBook.value.customerName = c?.name
+  // A project belongs to one customer, so changing the customer lets go of it.
+  const project = projects.value.find(p => p.id === activeBook.value!.opportunityId)
+  if (project && project.customerId !== activeBook.value.customerId) activeBook.value.opportunityId = ''
+}
+function onProjectChange() {
+  const project = projects.value.find(p => p.id === activeBook.value?.opportunityId)
+  if (!activeBook.value || !project) return
+  activeBook.value.customerId = project.customerId
+  onCustomerChange()
 }
 
 watch(searchQuery, () => {
@@ -269,6 +298,14 @@ function closeCatalogSoon() { window.setTimeout(() => { catalogOpen.value = fals
               <div v-if="book.customerName" class="pb-meta-item">
                 <Tag :size="14" />
                 <span>{{ book.customerName }}</span>
+              </div>
+              <div v-if="book.opportunityId" class="pb-meta-item">
+                <Lock :size="14" />
+                <span>Fixed for {{ book.opportunityNumber }} · {{ book.opportunityTitle }}</span>
+              </div>
+              <div v-if="book.kits?.length" class="pb-meta-item">
+                <Boxes :size="14" />
+                <span>{{ book.kits.length }} kit{{ book.kits.length === 1 ? '' : 's' }}</span>
               </div>
               <div class="pb-meta-item">
                 <Calendar :size="14" />
@@ -350,6 +387,14 @@ function closeCatalogSoon() { window.setTimeout(() => { catalogOpen.value = fals
           </select>
         </div>
         <div class="info-field">
+          <label class="info-label" for="pb-project">Project</label>
+          <select id="pb-project" v-model="activeBook.opportunityId" class="form-select info-select info-select--wide" @change="onProjectChange">
+            <option value="">Any project</option>
+            <option v-for="p in projectOptions" :key="p.id" :value="p.id">{{ p.label }}</option>
+            <option v-if="activeBook.opportunityId && !projectOptions.some(p => p.id === activeBook?.opportunityId)" :value="activeBook.opportunityId">{{ activeBook.opportunityNumber }} · {{ activeBook.opportunityTitle }}</option>
+          </select>
+        </div>
+        <div class="info-field">
           <label class="info-label">Valid From</label>
           <input v-model="activeBook.validFrom" type="date" class="form-input info-date" />
         </div>
@@ -365,6 +410,8 @@ function closeCatalogSoon() { window.setTimeout(() => { catalogOpen.value = fals
           </label>
         </div>
       </div>
+
+      <p v-if="activeBook.opportunityId" class="pb-fixed-note"><Lock :size="14" /> Fixed price list: only this project's quotes can use it, and its prices and line discounts cannot be changed inside a quote.</p>
 
       <!-- Builder Content: Main + Summary -->
       <div class="builder-content">
@@ -571,6 +618,8 @@ function closeCatalogSoon() { window.setTimeout(() => { catalogOpen.value = fals
             <h3 class="empty-state-title">No items yet</h3>
             <p class="empty-state-text">Search for products, services, or recurring items above to build your price book.</p>
           </div>
+
+          <PriceBookKits v-if="activeBook.kits" v-model="activeBook.kits" :entries="activeBook.entries" />
         </div>
 
         <!-- Summary Panel -->
@@ -630,7 +679,7 @@ function closeCatalogSoon() { window.setTimeout(() => { catalogOpen.value = fals
 
               <!-- Actions -->
               <div class="summary-actions">
-                <button class="btn btn-primary btn-lg summary-action-btn" @click="saveBook">
+                <button class="btn btn-primary btn-lg summary-action-btn" :disabled="saving" @click="saveBook">
                   <Save :size="16" />
                   Save Price Book
                 </button>
@@ -648,6 +697,8 @@ function closeCatalogSoon() { window.setTimeout(() => { catalogOpen.value = fals
 </template>
 
 <style scoped>
+.pb-fixed-note { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-4); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-neutral-200); border-radius: var(--radius-md); background: var(--color-neutral-50); font-size: var(--text-sm); color: var(--color-neutral-700); }
+.info-select--wide { min-width: 220px; max-width: 320px; }
 .pb-save-error { color: var(--color-danger); background: var(--color-danger-light); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); margin-bottom: var(--space-3); }
 .pb-page {
   padding: var(--space-6);

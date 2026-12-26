@@ -600,6 +600,27 @@ export async function parseExcelFile(
 }
 
 /**
+ * Every visible sheet of a workbook, in its own order and with its own columns:
+ * a vendor often splits one price list over a sheet per product family. Our
+ * import template is the exception, because its other sheets are only
+ * instructions and drop-down lists.
+ */
+export async function parseWorkbook(
+  file: File,
+  columnAliases: ColumnMapping[] = DEFAULT_COLUMN_ALIASES,
+): Promise<{ name: string; result: ParseResult }[]> {
+  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' })
+  const isTemplate = ['Products', 'Instructions', 'Lists'].every(name => workbook.SheetNames.includes(name))
+  const names = isTemplate ? ['Products'] : workbook.SheetNames.filter((_, index) => !workbook.Workbook?.Sheets?.[index]?.Hidden)
+  return names.flatMap(name => {
+    const sheet = workbook.Sheets[name]
+    if (!sheet) return []
+    const cells: (string | number)[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' })
+    return [{ name, result: parseRowMatrix(cells, columnAliases) }]
+  })
+}
+
+/**
  * Turn a grid of cells into mapped rows. Spreadsheets and server-extracted PDF
  * tables arrive in the same shape, so header detection, column mapping and junk
  * filtering are identical for both.
